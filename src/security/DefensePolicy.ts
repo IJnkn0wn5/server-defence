@@ -103,10 +103,13 @@ export class DefensePolicy {
                 node.eligibleDestination &&
                 !node.compromised
         );
+        const allServersCompromised =
+            nodes.length > 0 &&
+            nodes.every(node => node.compromised);
 
         const safeDestinationAvailable =
+            allServersCompromised ||
             eligibleDestinations.length > 0;
-
         // 8. Проверяем исходные связи серверов.
         // При этом не требуем, чтобы каждый сервер был включён.
         const chainValid =
@@ -170,9 +173,11 @@ export class DefensePolicy {
             {
                 name: "safe_destination_available",
                 passed: safeDestinationAvailable,
-                details: safeDestinationAvailable
-                    ? `${eligibleDestinations.length} safe destination servers available`
-                    : "No online and accessible safe destination server found"
+                details: allServersCompromised
+                    ? "All configured servers are compromised; archive preparation is required"
+                    : safeDestinationAvailable
+                        ? `${eligibleDestinations.length} safe destination servers available`
+                        : "No online and accessible safe destination server found"
             },
 
             {
@@ -188,18 +193,15 @@ export class DefensePolicy {
             check => check.passed
         );
 
-        const allServersCompromised =
-            nodes.length > 0 &&
-            nodes.every(node => node.compromised);
 
         return {
             approved,
 
-            reason: approved
-                ? "preflight_passed"
+            reason: !approved
+                ? "preflight_checks_failed"
                 : allServersCompromised
                     ? "archive_required"
-                    : "preflight_checks_failed",
+                    : "preflight_passed",
 
             checks
         };

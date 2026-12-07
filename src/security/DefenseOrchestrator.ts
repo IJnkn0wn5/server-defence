@@ -376,112 +376,102 @@ export class DefenseOrchestrator {
                             .map(server => server.serverId);
 
                     const safeDestinationInventoryAvailable =
-                        eligibleDestinationServerIds.length > 0;
+                    eligibleDestinationServerIds.length > 0;
 
-                    additionalChecks.push({
-                        name: "safe_destination_inventory",
+                // Отдельно определяем сценарий полной компрометации.
+                // В этом случае безопасный получатель не требуется:
+                // вместо передачи будет подготавливаться архив.
+                const archiveRequired =
+                    policyResult.reason === "archive_required";
 
-                        passed: safeDestinationInventoryAvailable,
+                additionalChecks.push({
+                    name: "safe_destination_inventory",
 
-                        details: safeDestinationInventoryAvailable
+                    passed:
+                        archiveRequired ||
+                        safeDestinationInventoryAvailable,
+
+                    details: archiveRequired
+                        ? "All servers are compromised. Safe destination is not required; archive preparation selected."
+                        : safeDestinationInventoryAvailable
                             ? `${eligibleDestinationServerIds.length} safe destination servers inventoried`
                             : "No safe destination server has a complete inventory"
-                    });
+                });
 
-                    // Недоступность постороннего сервера
-                    // не мешает инвентаризации остальных.
-                    additionalChecks.push({
-                        name: "inventory_scan",
+                // Недоступность постороннего сервера
+                // не мешает инвентаризации остальных.
+                additionalChecks.push({
+                    name: "inventory_scan",
+                    passed: true,
 
-                        passed: true,
+                    details:
+                        `Successfully inventoried ${inventory.servers.length} ` +
+                        `of ${inventory.totalServers} servers. ` +
+                        `${inventory.totalFiles} files and ` +
+                        `${inventory.totalBytes} bytes scanned. ` +
+                        `${inventory.unavailableServers.length} servers unavailable.`
+                });
 
-                        details:
-                            `Successfully inventoried ${inventory.servers.length} ` +
-                            `of ${inventory.totalServers} servers. ` +
-                            `${inventory.totalFiles} files and ` +
-                            `${inventory.totalBytes} bytes scanned. ` +
-                            `${inventory.unavailableServers.length} servers unavailable.`
-                    });
-
-                    // 5. Создаём динамический план,
-                    // если необходимые источники и получатели доступны.
-                    if (
-                        compromisedSourcesAvailable &&
+                // Создаём план, если доступны все необходимые источники.
+                // Для полной компрометации вместо безопасного получателя
+                // требуется доступность хранилищ всех скомпрометированных серверов.
+                if (
+                    compromisedSourcesAvailable &&
+                    (
+                        archiveRequired ||
                         safeDestinationInventoryAvailable
-                    ) {
+                    )
+                ) {
 
-                        try {
-
-                            transferPlan =
-                                this.transferPlanner.createPlan(
-                                    incidentId,
-                                    inventory,
-                                    this.servers,
-                                    compromisedServerIds,
-
-                                    serverChecks.map(server => ({
-                                        serverId: server.serverId,
-                                        online: server.online,
-                                        storageAccessible:
-                                            server.storageAccessible,
-                                        compromised: server.compromised
-                                    }))
-                                );
-
-                            additionalChecks.push({
-                                name: "dynamic_transfer_plan",
-
-                                passed: true,
-
-                                details:
-                                    `Created ${transferPlan.stages.length} stages ` +
-                                    `with ${transferPlan.totalTransferItems} transfer items ` +
-                                    `across ${transferPlan.eligibleServerIds.length} safe destinations.`
-                            });
-
-                        } catch (error) {
-
-                            additionalFailureReason =
-                                "dynamic_transfer_plan_failed";
-
-                            additionalChecks.push({
-                                name: "dynamic_transfer_plan",
-
-                                passed: false,
-
-                                details: error instanceof Error
-                                    ? error.message
-                                    : "Unknown transfer planning error"
-                            });
-                        }
-
-                    } else {
-
-                        additionalFailureReason =
-                            "transfer_endpoints_unavailable";
-                    }
-
-                    // ВАЖНО:
-                    // План уже динамический, но фактический движок
-                    // передачи пока использует старый линейный механизм.
-                    // До его обновления исполнение намеренно запрещено.
-                    if (transferPlan) {
+                    try {
+                        transferPlan =
+                            this.transferPlanner.createPlan(
+                                incidentId,
+                                inventory,
+                                this.servers,
+                                compromisedServerIds,
+                                serverChecks.map(server => ({
+                                    serverId: server.serverId,
+                                    online: server.online,
+                                    storageAccessible:
+                                        server.storageAccessible,
+                                    compromised: server.compromised
+                                }))
+                            );
 
                         additionalChecks.push({
-                            name: "direct_transfer_engine",
+                            name: "dynamic_transfer_plan",
 
-                            passed: false,
+                            passed: true,
 
-                            details:
-                                "Dynamic plan created successfully. " +
-                                "Actual execution is blocked until TransferManager, " +
-                                "ServerNode and TransferExecutionEngine support direct routing."
+                            details: transferPlan.archiveRequired
+                                ? `Prepared archive manifest with ${transferPlan.archiveCandidates.length} files from ${transferPlan.totalServers} servers.`
+                                : `Created ${transferPlan.stages.length} stages with ${transferPlan.totalTransferItems} transfer items across ${transferPlan.eligibleServerIds.length} safe destinations.`
                         });
 
+                    } catch (error) {
                         additionalFailureReason =
-                            "dynamic_transfer_execution_not_ready";
+                            "dynamic_transfer_plan_failed";
+
+                        additionalChecks.push({
+                            name: "dynamic_transfer_plan",
+                            passed: false,
+                            details: error instanceof Error
+                                ? error.message
+                                : "Unknown transfer planning error"
+                        });
                     }
 
+                } else {
+
+                    additionalFailureReason =
+                        !compromisedSourcesAvailable
+                            ? "compromised_source_inventory_failed"
+                            : archiveRequired
+                                ? "archive_inventory_incomplete"
+                                : "transfer_endpoints_unavailable";
+                }
+                    
                 } catch (error) {
 
                     additionalFailureReason =
@@ -507,9 +497,15 @@ export class DefenseOrchestrator {
                         check => check.passed
                     ),
 
-                reason: !policyResult.approved
-                    ? policyResult.reason
-                    : additionalFailureReason ?? "preflight_passed",
+                reason:
+                    additionalFailureReason ??
+                    (
+                        policyResult.reason === "archive_required"
+                            ? "archive_required"
+                            : !policyResult.approved
+                                ? policyResult.reason
+                                : "preflight_passed"
+                    ),
 
                 checks: [
                     ...policyResult.checks,
@@ -523,11 +519,19 @@ export class DefenseOrchestrator {
                     "validate_confirmed_incident",
                     "load_compromise_history",
                     "inspect_server_availability",
-                    "identify_safe_destination_servers",
                     "inventory_accessible_storage",
                     "calculate_sha256_checksums",
-                    "build_dynamic_transfer_plan",
-                    "await_direct_transfer_engine_upgrade"
+
+                    ...(transferPlan.archiveRequired
+                        ? [
+                            "prepare_full_network_archive_manifest",
+                            "await_archive_module_implementation"
+                        ]
+                        : [
+                            "identify_safe_destination_servers",
+                            "build_dynamic_transfer_plan",
+                            "await_explicit_execution_approval"
+                        ])
                 ]
                 : [];
 
