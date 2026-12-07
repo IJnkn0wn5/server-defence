@@ -1,0 +1,5248 @@
+﻿ПОЛНЫЙ ИСХОДНЫЙ КОД ПРОЕКТА
+
+
+==================================================
+==================================================
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { ChainManager } from "./core/ChainManager";
+import { ServerManager } from "./core/ServerManager";
+import type { ServerConfig } from "./server/ServerNode";
+import { TransferManager } from "./transfer/TransferManager";
+import {
+    AccessMonitor,
+    type TrustedDevice
+} from "./security/AccessMonitor";
+import { ThreatDetector } from "./security/ThreatDetector";
+import { DefenseController } from "./security/DefenseController";
+
+import { DefensePolicy } from "./security/DefensePolicy";
+
+import {
+    DefenseOrchestrator
+} from "./security/DefenseOrchestrator";
+
+import {
+    TransferExecutionEngine
+} from "./transfer/TransferExecutionEngine";
+
+async function main(): Promise<void> {
+    try {
+        // Р§РёС‚Р°РµРј РєРѕРЅС„РёРіСѓСЂР°С†РёСЋ СЃРµСЂРІРµСЂРѕРІ
+        const configPath = path.join(
+            process.cwd(),
+            "config",
+            "servers.json"
+        );
+
+        const configFile = await readFile(
+            configPath,
+            "utf-8"
+        );
+
+        const serverConfigs =
+            JSON.parse(configFile) as ServerConfig[];
+
+        // Р—Р°РіСЂСѓР¶Р°РµРј СЃРїРёСЃРѕРє РґРѕРІРµСЂРµРЅРЅС‹С… СѓСЃС‚СЂРѕР№СЃС‚РІ
+        const devicesPath = path.join(
+            process.cwd(),
+            "config",
+            "trusted-devices.json"
+        );
+
+        const devicesFile = await readFile(
+            devicesPath,
+            "utf-8"
+        );
+
+        const trustedDevices =
+            JSON.parse(devicesFile) as TrustedDevice[];
+
+        // РЎРѕР·РґР°С‘Рј РјРµС…Р°РЅРёР·Рј РїСЂРѕРІРµСЂРєРё РґРѕСЃС‚СѓРїР°
+        const accessMonitor = new AccessMonitor(
+            trustedDevices,
+            path.join(
+                process.cwd(),
+                "logs",
+                "security-events.jsonl"
+            )
+        );
+
+        // РЎРѕР·РґР°С‘Рј С†РµРЅС‚СЂР°Р»СЊРЅС‹Р№ РєРѕРЅС‚СЂРѕР»Р»РµСЂ Р·Р°С‰РёС‚РЅРѕРіРѕ СЂРµР¶РёРјР°
+        const defenseController = new DefenseController(
+            path.join(
+                process.cwd(),
+                "logs",
+                "defense-events.jsonl"
+            )
+        );
+
+        // Р’РѕСЃСЃС‚Р°РЅР°РІР»РёРІР°РµРј РёСЃС‚РѕСЂРёСЋ РїСЂРµРґС‹РґСѓС‰РёС… РёРЅС†РёРґРµРЅС‚РѕРІ
+        await defenseController.initialize();
+
+        // РЎРѕР·РґР°С‘Рј СЃРёСЃС‚РµРјСѓ РѕР±РЅР°СЂСѓР¶РµРЅРёСЏ СѓРіСЂРѕР·
+        const threatDetector = new ThreatDetector(
+            {
+                threshold: 5,
+                windowMs: 60_000,
+                logPath: path.join(
+                    process.cwd(),
+                    "logs",
+                    "threat-events.jsonl"
+                )
+            },
+            async (threat) => {
+                await defenseController.registerThreat(threat);
+            }
+        );
+
+        // РЎРѕР·РґР°С‘Рј РјРµРЅРµРґР¶РµСЂ РёРЅС„СЂР°СЃС‚СЂСѓРєС‚СѓСЂС‹
+        const manager = new ServerManager(
+            serverConfigs,
+            accessMonitor,
+            threatDetector,
+            defenseController
+        );
+        // РЎРѕР·РґР°С‘Рј РґРёРЅР°РјРёС‡РµСЃРєСѓСЋ С†РµРїРѕС‡РєСѓ
+        const chainManager = new ChainManager(
+            manager.getServers()
+        );
+
+        chainManager.buildChain();
+
+        // Р РµРіРёСЃС‚СЂРёСЂСѓРµРј РёР·РІРµСЃС‚РЅС‹Рµ СЃРµСЂРІРµСЂС‹ РґР»СЏ РїСЂРѕРІРµСЂРєРё РѕС‚РїСЂР°РІРёС‚РµР»РµР№.
+        const configuredServerIds = manager.getServers().map(
+            server => server.id
+        );
+
+        for (const server of manager.getServers()) {
+            server.registerKnownServerIds(configuredServerIds);
+        }
+
+        // РЎРѕР·РґР°С‘Рј РїРѕР»РёС‚РёРєСѓ Р·Р°С‰РёС‚РЅС‹С… РѕРїРµСЂР°С†РёР№
+        const defensePolicy = new DefensePolicy();
+
+        // РЎРѕР·РґР°С‘Рј С†РµРЅС‚СЂР°Р»СЊРЅС‹Р№ РѕСЂРєРµСЃС‚СЂР°С‚РѕСЂ
+        const defenseOrchestrator = new DefenseOrchestrator(
+            defenseController,
+            manager.getServers(),
+            defensePolicy,
+            path.join(
+                process.cwd(),
+                "logs",
+                "defense-execution-events.jsonl"
+            )
+        );
+
+        // Р’РѕСЃСЃС‚Р°РЅР°РІР»РёРІР°РµРј РёСЃС‚РѕСЂРёСЋ РїСЂРµРґС‹РґСѓС‰РёС… РѕРїРµСЂР°С†РёР№
+        await defenseOrchestrator.initialize();
+
+        // Р РµРіРёСЃС‚СЂРёСЂСѓРµРј РѕСЂРєРµСЃС‚СЂР°С‚РѕСЂ РЅР° РєР°Р¶РґРѕРј СЃРµСЂРІРµСЂРµ
+        for (const server of manager.getServers()) {
+
+            server.registerDefenseExecutionHandler(
+                incidentId =>
+                    defenseOrchestrator.execute(incidentId),
+
+                () =>
+                    defenseOrchestrator.getExecutions()
+            );
+        }
+
+
+        // РРЅРёС†РёР°Р»РёР·РёСЂСѓРµРј РјРµС…Р°РЅРёР·Рј РїРµСЂРµРґР°С‡Рё С„Р°Р№Р»РѕРІ
+        const transferManager = new TransferManager();
+
+        // Р РµРіРёСЃС‚СЂРёСЂСѓРµРј РѕР±СЂР°Р±РѕС‚С‡РёРє РїРµСЂРµРґР°С‡Рё РґР»СЏ РєР°Р¶РґРѕРіРѕ СЃРµСЂРІРµСЂР°
+        for (const server of manager.getServers()) {
+            server.registerTransferHandler(
+        (fileNames) =>
+            transferManager.transferFiles(server, fileNames)
+            );
+        }
+
+        // РЎРѕР·РґР°С‘Рј РґРІРёР¶РѕРє С„Р°РєС‚РёС‡РµСЃРєРѕРіРѕ РёСЃРїРѕР»РЅРµРЅРёСЏ РїРµСЂРµРґР°С‡
+        const transferExecutionEngine = new TransferExecutionEngine(
+            defenseController,
+            manager.getServers(),
+            transferManager,
+
+            // РџРѕР»СѓС‡Р°РµРј СЂР°РЅРµРµ РїРѕРґРіРѕС‚РѕРІР»РµРЅРЅСѓСЋ СЃРёРјСѓР»СЏС†РёСЋ
+            (incidentId, simulationId) =>
+                defenseOrchestrator.getPreparedExecution(
+                    incidentId,
+                    simulationId
+                ),
+
+            path.join(
+                process.cwd(),
+                "logs",
+                "transfer-execution-events.jsonl"
+            )
+        );
+
+        // Р’РѕСЃСЃС‚Р°РЅР°РІР»РёРІР°РµРј РёСЃС‚РѕСЂРёСЋ С„Р°РєС‚РёС‡РµСЃРєРёС… РїРµСЂРµРґР°С‡
+        await transferExecutionEngine.initialize();
+
+        // Р РµРіРёСЃС‚СЂРёСЂСѓРµРј РЅРѕРІС‹Р№ РјРµС…Р°РЅРёР·Рј РЅР° РІСЃРµС… СЃРµСЂРІРµСЂР°С…
+        for (const server of manager.getServers()) {
+
+            server.registerTransferExecutionHandler(
+                (incidentId, simulationId) =>
+                    transferExecutionEngine.execute(
+                        incidentId,
+                        simulationId
+                    ),
+
+                () =>
+                    transferExecutionEngine.getExecutions()
+            );
+        }
+        
+        // Р—Р°РїСѓСЃРєР°РµРј РІСЃРµ СЃРµСЂРІРµСЂС‹
+        await manager.startAll();
+
+        // РћР±СЂР°Р±РѕС‚РєР° Р·Р°РІРµСЂС€РµРЅРёСЏ РїСЂРѕРіСЂР°РјРјС‹
+        let shuttingDown = false;
+
+        const shutdown = async (): Promise<void> => {
+            if (shuttingDown) return;
+
+            shuttingDown = true;
+
+            await manager.stopAll();
+
+            process.exitCode = 0;
+        };
+
+        process.on("SIGINT", () => {
+            void shutdown();
+        });
+
+        process.on("SIGTERM", () => {
+            void shutdown();
+        });
+
+    } catch (error) {
+        console.error("[SYSTEM] Initialization error:", error);
+        process.exitCode = 1;
+    }
+}
+
+void main();
+
+
+==================================================
+ФАЙЛ: C:\Users\Я\Desktop\Server_Defence\data-protection\src\core\ChainManager.ts
+==================================================
+import { ServerNode } from "../server/ServerNode";
+
+export class ChainManager {
+    constructor(
+        private readonly servers: ServerNode[]
+    ) {}
+
+    public buildChain(): void {
+        if (this.servers.length < 3) {
+            throw new Error(
+                "At least three servers are required"
+            );
+        }
+
+        for (let i = 0; i < this.servers.length; i++) {
+            const currentServer = this.servers[i];
+
+            const previousServer = this.servers[i - 1];
+            const nextServer = this.servers[i + 1];
+
+            currentServer.setPreviousServer(
+                previousServer
+                    ? {
+                        id: previousServer.id,
+                        url: previousServer.getBaseUrl()
+                    }
+                    : null
+            );
+
+            currentServer.setNextServer(
+                nextServer
+                    ? {
+                        id: nextServer.id,
+                        url: nextServer.getBaseUrl()
+                    }
+                    : null
+            );
+        }
+
+        console.log("\n[CHAIN] Bidirectional topology created:");
+
+        const topology = this.servers
+            .map(server => server.id)
+            .join(" <-> ");
+
+        console.log(`[CHAIN] ${topology}\n`);
+    }
+}
+
+
+==================================================
+ФАЙЛ: C:\Users\Я\Desktop\Server_Defence\data-protection\src\core\ServerManager.ts
+==================================================
+import { AccessMonitor } from "../security/AccessMonitor";
+import { ThreatDetector } from "../security/ThreatDetector";
+import {
+    ServerNode,
+    type ServerConfig
+} from "../server/ServerNode";
+import { DefenseController } from "../security/DefenseController";
+
+
+export class ServerManager {
+    private servers: ServerNode[] = [];
+
+    constructor(
+            configs: ServerConfig[],
+            private readonly accessMonitor: AccessMonitor,
+            private readonly threatDetector: ThreatDetector,
+            private readonly defenseController: DefenseController
+        ) {
+        const ids = new Set<string>();
+        const ports = new Set<number>();
+
+        for (const config of configs) {
+            if (!config.id || ids.has(config.id)) {
+                throw new Error(
+                    `Invalid or duplicate server ID: ${config.id}`
+                );
+            }
+
+            if (
+                !Number.isInteger(config.port) ||
+                config.port < 1 ||
+                config.port > 65535 ||
+                ports.has(config.port)
+            ) {
+                throw new Error(
+                    `Invalid or duplicate port: ${config.port}`
+                );
+            }
+
+            ids.add(config.id);
+            ports.add(config.port);
+        }
+
+       this.servers = configs.map(
+            config => new ServerNode(
+                config,
+                this.accessMonitor,
+                this.threatDetector,
+                this.defenseController
+            )
+        );
+    }
+
+    public async startAll(): Promise<void> {
+        console.log("[MANAGER] Starting infrastructure...\n");
+
+        const startedServers: ServerNode[] = [];
+
+        try {
+            for (const server of this.servers) {
+                await server.start();
+                startedServers.push(server);
+            }
+
+            console.log("\n[MANAGER] All servers are operational.");
+        } catch (error) {
+            console.error("[MANAGER] Startup failed:", error);
+
+            await Promise.all(
+                startedServers.map(server => server.stop())
+            );
+
+            throw error;
+        }
+    }
+
+    public async stopAll(): Promise<void> {
+        console.log("\n[MANAGER] Stopping infrastructure...");
+
+        await Promise.all(
+            this.servers.map(server => server.stop())
+        );
+
+        console.log("[MANAGER] Infrastructure stopped.");
+    }
+
+    public getServers(): ServerNode[] {
+        return [...this.servers];
+    }
+}
+
+
+==================================================
+ФАЙЛ: C:\Users\Я\Desktop\Server_Defence\data-protection\src\security\AccessMonitor.ts
+==================================================
+import { appendFile, mkdir } from "node:fs/promises";
+import path from "node:path";
+import { timingSafeEqual } from "node:crypto";
+
+export interface TrustedDevice {
+    id: string;
+    token: string;
+}
+
+export interface AccessResult {
+    authorized: boolean;
+    reason: string;
+}
+
+export interface AccessEvent {
+    timestamp: string;
+    serverId: string;
+    deviceId: string | null;
+    remoteAddress: string | null;
+    authorized: boolean;
+    reason: string;
+}
+
+export class AccessMonitor {
+
+    constructor(
+        private readonly trustedDevices: TrustedDevice[],
+        private readonly logPath: string
+    ) {}
+
+    // РџСЂРѕРІРµСЂРєР° СѓСЃС‚СЂРѕР№СЃС‚РІР°
+    public checkDevice(
+        deviceId: string,
+        token: string
+    ): AccessResult {
+
+        if (!deviceId || !token) {
+            return {
+                authorized: false,
+                reason: "missing_credentials"
+            };
+        }
+
+        const device = this.trustedDevices.find(
+            item => item.id === deviceId
+        );
+
+        if (!device) {
+            return {
+                authorized: false,
+                reason: "unknown_device"
+            };
+        }
+
+        const expected = Buffer.from(device.token, "utf8");
+        const received = Buffer.from(token, "utf8");
+
+        const valid =
+            expected.length === received.length &&
+            timingSafeEqual(expected, received);
+
+        if (!valid) {
+            return {
+                authorized: false,
+                reason: "invalid_token"
+            };
+        }
+
+        return {
+            authorized: true,
+            reason: "trusted_device"
+        };
+    }
+
+    // Р—Р°РїРёСЃСЊ СЃРѕР±С‹С‚РёСЏ РІ Р¶СѓСЂРЅР°Р»
+    public async recordAttempt(
+        event: AccessEvent
+    ): Promise<void> {
+
+        await mkdir(path.dirname(this.logPath), {
+            recursive: true
+        });
+
+        await appendFile(
+            this.logPath,
+            JSON.stringify(event) + "\n",
+            "utf8"
+        );
+    }
+}
+
+
+==================================================
+ФАЙЛ: C:\Users\Я\Desktop\Server_Defence\data-protection\src\security\DefenseController.ts
+==================================================
+
+import {
+    appendFile,
+    mkdir,
+    readFile
+} from "node:fs/promises";
+
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+
+import type { ThreatEvent } from "./ThreatDetector";
+
+export type IncidentStatus =
+    | "pending_review"
+    | "confirmed"
+    | "dismissed";
+
+export type IncidentDecision =
+    | "confirm"
+    | "dismiss";
+
+export interface DefenseIncident {
+    id: string;
+    detectedAt: string;
+    status: IncidentStatus;
+    threat: ThreatEvent;
+
+    // РЎРµСЂРІРµСЂС‹, РєРѕРјРїСЂРѕРјРµС‚Р°С†РёСЏ РєРѕС‚РѕСЂС‹С… РїРѕРґС‚РІРµСЂР¶РґРµРЅР° Р°РґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂРѕРј
+    affectedServerIds?: string[];
+
+    decisionAt?: string;
+    decidedBy?: string;
+}
+
+type DefenseLogEntry =
+    | {
+        type: "incident_created";
+        incident: DefenseIncident;
+    }
+    | {
+        type: "incident_decided";
+        incidentId: string;
+        status: "confirmed" | "dismissed";
+        decisionAt: string;
+        decidedBy: string;
+        affectedServerIds?: string[];
+    };
+
+export type IncidentDecisionResult =
+    | {
+        status: "updated";
+        incident: DefenseIncident;
+    }
+    | {
+        status: "not_found";
+    }
+    | {
+        status: "already_decided";
+        incident: DefenseIncident;
+    };
+
+export interface CompromiseHistoryEntry {
+    incidentId: string;
+    decisionAt: string;
+    decidedBy: string;
+    affectedServerIds: string[];
+}
+
+export class DefenseController {
+
+    private readonly incidents = new Map<
+        string,
+        DefenseIncident
+    >();
+
+    private readonly decisionsInProgress =
+        new Set<string>();
+
+    private initialized = false;
+
+    constructor(
+        private readonly logPath: string
+    ) {}
+
+    // Р’РѕСЃСЃС‚Р°РЅРѕРІР»РµРЅРёРµ РёСЃС‚РѕСЂРёРё РёРЅС†РёРґРµРЅС‚РѕРІ
+    public async initialize(): Promise<void> {
+
+        if (this.initialized) {
+            return;
+        }
+
+        await mkdir(path.dirname(this.logPath), {
+            recursive: true
+        });
+
+        let content: string;
+
+        try {
+            content = await readFile(
+                this.logPath,
+                "utf8"
+            );
+
+        } catch (error) {
+
+            const code =
+                (error as NodeJS.ErrnoException).code;
+
+            if (code !== "ENOENT") {
+                throw error;
+            }
+
+            this.initialized = true;
+
+            console.log("[DEFENSE] Restored 0 incidents.");
+
+            return;
+        }
+
+        for (const line of content.split(/\r?\n/)) {
+
+            if (!line.trim()) {
+                continue;
+            }
+
+            try {
+                const entry = JSON.parse(
+                    line
+                ) as DefenseLogEntry;
+
+                if (entry.type === "incident_created") {
+
+                    this.incidents.set(
+                        entry.incident.id,
+                        entry.incident
+                    );
+                }
+
+                if (entry.type === "incident_decided") {
+
+                    const incident = this.incidents.get(
+                        entry.incidentId
+                    );
+
+                    if (incident) {
+
+                        this.incidents.set(
+                            entry.incidentId,
+                            {
+                                ...incident,
+                                status: entry.status,
+                                decisionAt: entry.decisionAt,
+                                decidedBy: entry.decidedBy,
+
+                                affectedServerIds:
+                                    entry.affectedServerIds ?? []
+                            }
+                        );
+                    }
+                }
+
+            } catch {
+                console.warn(
+                    "[DEFENSE] Skipping invalid journal entry."
+                );
+            }
+        }
+
+        this.initialized = true;
+
+        console.log(
+            `[DEFENSE] Restored ${this.incidents.size} incidents.`
+        );
+    }
+
+    // Р РµРіРёСЃС‚СЂР°С†РёСЏ РѕР±РЅР°СЂСѓР¶РµРЅРЅРѕР№ СѓРіСЂРѕР·С‹
+    public async registerThreat(
+        threat: ThreatEvent
+    ): Promise<DefenseIncident> {
+
+        this.ensureInitialized();
+
+        const incident: DefenseIncident = {
+            id: randomUUID(),
+            detectedAt: threat.timestamp,
+            status: "pending_review",
+            threat
+        };
+
+        await this.writeLog({
+            type: "incident_created",
+            incident
+        });
+
+        this.incidents.set(
+            incident.id,
+            incident
+        );
+
+        console.warn(
+            `[DEFENSE] New incident registered: ${incident.id}`
+        );
+
+        return incident;
+    }
+
+    // РџРѕР»СѓС‡РµРЅРёРµ СЃРїРёСЃРєР° РёРЅС†РёРґРµРЅС‚РѕРІ
+    public getIncidents(): DefenseIncident[] {
+
+        this.ensureInitialized();
+
+        return Array.from(
+            this.incidents.values()
+        ).sort(
+            (a, b) =>
+                Date.parse(b.detectedAt) -
+                Date.parse(a.detectedAt)
+        );
+    }
+
+    // РџРѕР»СѓС‡РµРЅРёРµ СЃРѕРІРѕРєСѓРїРЅРѕРіРѕ СЃРїРёСЃРєР° СЃРєРѕРјРїСЂРѕРјРµС‚РёСЂРѕРІР°РЅРЅС‹С… СЃРµСЂРІРµСЂРѕРІ
+    public getCompromisedServerIds(): string[] {
+
+        this.ensureInitialized();
+
+        const compromised = new Set<string>();
+
+        for (const incident of this.incidents.values()) {
+
+            if (
+                incident.status !== "confirmed" ||
+                !incident.affectedServerIds
+            ) {
+                continue;
+            }
+
+            for (const serverId of incident.affectedServerIds) {
+                compromised.add(serverId);
+            }
+        }
+
+        return Array.from(compromised).sort();
+    }
+
+    // РСЃС‚РѕСЂРёСЏ РєРѕРјРїСЂРѕРјРµС‚Р°С†РёРё СЃ РїСЂРёРІСЏР·РєРѕР№ Рє РёРЅС†РёРґРµРЅС‚Р°Рј
+    public getCompromiseHistory(): CompromiseHistoryEntry[] {
+
+        this.ensureInitialized();
+
+        return this.getIncidents()
+            .filter(
+                incident =>
+                    incident.status === "confirmed" &&
+                    !!incident.affectedServerIds?.length
+            )
+            .map(incident => ({
+                incidentId: incident.id,
+                decisionAt: incident.decisionAt ?? "",
+                decidedBy: incident.decidedBy ?? "unknown",
+                affectedServerIds:
+                    [...incident.affectedServerIds!]
+            }));
+    }
+
+    // РЎРІРѕРґРЅР°СЏ РёРЅС„РѕСЂРјР°С†РёСЏ
+    public getSnapshot() {
+
+        const incidents = this.getIncidents();
+
+        const compromisedServerIds =
+            this.getCompromisedServerIds();
+
+        return {
+            totalIncidents: incidents.length,
+
+            pendingReview: incidents.filter(
+                item => item.status === "pending_review"
+            ).length,
+
+            confirmed: incidents.filter(
+                item => item.status === "confirmed"
+            ).length,
+
+            dismissed: incidents.filter(
+                item => item.status === "dismissed"
+            ).length,
+
+            compromisedServers: compromisedServerIds.length,
+            compromisedServerIds,
+
+            incidents
+        };
+    }
+
+    // РџРѕРґС‚РІРµСЂР¶РґРµРЅРёРµ РёР»Рё РѕС‚РєР»РѕРЅРµРЅРёРµ РёРЅС†РёРґРµРЅС‚Р°
+    public async decideIncident(
+        incidentId: string,
+        decision: IncidentDecision,
+        decidedBy: string,
+        affectedServerIds: string[] = []
+    ): Promise<IncidentDecisionResult> {
+
+        this.ensureInitialized();
+
+        const incident = this.incidents.get(incidentId);
+
+        if (!incident) {
+            return {
+                status: "not_found"
+            };
+        }
+
+        if (
+            incident.status !== "pending_review" ||
+            this.decisionsInProgress.has(incidentId)
+        ) {
+            return {
+                status: "already_decided",
+                incident
+            };
+        }
+
+        const normalizedServerIds = Array.from(
+            new Set(
+                affectedServerIds
+                    .map(id => id.trim())
+                    .filter(Boolean)
+            )
+        );
+
+        if (
+            decision === "confirm" &&
+            normalizedServerIds.length === 0
+        ) {
+            throw new Error(
+                "At least one affected server must be specified"
+            );
+        }
+
+        this.decisionsInProgress.add(incidentId);
+
+        try {
+
+            const currentIncident =
+                this.incidents.get(incidentId);
+
+            if (
+                !currentIncident ||
+                currentIncident.status !== "pending_review"
+            ) {
+                return {
+                    status: "already_decided",
+                    incident: currentIncident ?? incident
+                };
+            }
+
+            const decisionAt = new Date().toISOString();
+
+            const newStatus =
+                decision === "confirm"
+                    ? "confirmed"
+                    : "dismissed";
+
+            const operator =
+                decidedBy.trim().slice(0, 128) ||
+                "local-admin";
+
+            const entry: DefenseLogEntry = {
+                type: "incident_decided",
+                incidentId,
+                status: newStatus,
+                decisionAt,
+                decidedBy: operator,
+
+                affectedServerIds:
+                    decision === "confirm"
+                        ? normalizedServerIds
+                        : []
+            };
+
+            await this.writeLog(entry);
+
+            const updatedIncident: DefenseIncident = {
+                ...currentIncident,
+                status: newStatus,
+                decisionAt,
+                decidedBy: operator,
+
+                affectedServerIds:
+                    decision === "confirm"
+                        ? normalizedServerIds
+                        : []
+            };
+
+            this.incidents.set(
+                incidentId,
+                updatedIncident
+            );
+
+            console.log(
+                `[DEFENSE] Incident ${incidentId}: ${newStatus}`
+            );
+
+            return {
+                status: "updated",
+                incident: updatedIncident
+            };
+
+        } finally {
+            this.decisionsInProgress.delete(incidentId);
+        }
+    }
+
+    private async writeLog(
+        entry: DefenseLogEntry
+    ): Promise<void> {
+
+        await mkdir(path.dirname(this.logPath), {
+            recursive: true
+        });
+
+        await appendFile(
+            this.logPath,
+            JSON.stringify(entry) + "\n",
+            "utf8"
+        );
+    }
+
+    private ensureInitialized(): void {
+
+        if (!this.initialized) {
+            throw new Error(
+                "DefenseController has not been initialized"
+            );
+        }
+    }
+}
+
+
+
+==================================================
+ФАЙЛ: C:\Users\Я\Desktop\Server_Defence\data-protection\src\security\DefenseOrchestrator.ts
+==================================================
+import {
+    appendFile,
+    mkdir,
+    readFile,
+    readdir
+} from "node:fs/promises";
+
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+
+import type { ServerNode } from "../server/ServerNode";
+
+import type {
+    DefenseController,
+    DefenseIncident
+} from "./DefenseController";
+
+import {
+    DefensePolicy,
+    type DefenseNodeCheck,
+    type DefensePolicyEvaluation
+} from "./DefensePolicy";
+
+import {
+    FileInventoryManager,
+    type FileInventorySnapshot
+} from "../transfer/FileInventoryManager";
+
+import {
+    TransferPlanner,
+    type TransferPlan
+} from "../transfer/TransferPlanner";
+
+export interface DefenseExecution {
+    id: string;
+    incidentId: string;
+
+    startedAt: string;
+    completedAt: string;
+
+    mode: "simulation";
+
+    status:
+        | "simulation_completed"
+        | "blocked";
+
+    policy: DefensePolicyEvaluation;
+
+    servers: DefenseNodeCheck[];
+
+    compromisedServerIds: string[];
+    eligibleDestinationServerIds: string[];
+
+    inventory?: FileInventorySnapshot;
+
+    transferPlan?: TransferPlan;
+
+    plannedActions: string[];
+}
+
+interface DefenseExecutionLogEntry {
+    type: "execution_recorded";
+    execution: DefenseExecution;
+}
+
+export type DefenseExecutionResult =
+    | {
+        status: "completed";
+        execution: DefenseExecution;
+    }
+    | {
+        status: "blocked";
+        execution: DefenseExecution;
+    }
+    | {
+        status: "not_found";
+    }
+    | {
+        status: "not_confirmed";
+        incidentStatus: string;
+    }
+    | {
+        status: "already_executed";
+        execution: DefenseExecution;
+    }
+    | {
+        status: "already_running";
+    };
+
+export class DefenseOrchestrator {
+
+    private readonly inventoryManager =
+        new FileInventoryManager();
+
+    private readonly transferPlanner =
+        new TransferPlanner();
+
+    private executions: DefenseExecution[] = [];
+
+    private readonly runningIncidents =
+        new Set<string>();
+
+    private initialized = false;
+
+    constructor(
+        private readonly defenseController: DefenseController,
+        private readonly servers: ServerNode[],
+        private readonly defensePolicy: DefensePolicy,
+        private readonly logPath: string
+    ) {}
+
+    // Р’РѕСЃСЃС‚Р°РЅРѕРІР»РµРЅРёРµ РёСЃС‚РѕСЂРёРё РѕРїРµСЂР°С†РёР№.
+    public async initialize(): Promise<void> {
+
+        if (this.initialized) {
+            return;
+        }
+
+        await mkdir(path.dirname(this.logPath), {
+            recursive: true
+        });
+
+        let content: string;
+
+        try {
+            content = await readFile(
+                this.logPath,
+                "utf8"
+            );
+
+        } catch (error) {
+
+            const code =
+                (error as NodeJS.ErrnoException).code;
+
+            if (code !== "ENOENT") {
+                throw error;
+            }
+
+            this.initialized = true;
+
+            console.log(
+                "[ORCHESTRATOR] Restored 0 executions."
+            );
+
+            return;
+        }
+
+        for (const line of content.split(/\r?\n/)) {
+
+            if (!line.trim()) {
+                continue;
+            }
+
+            try {
+                const entry = JSON.parse(
+                    line
+                ) as DefenseExecutionLogEntry;
+
+                if (
+                    entry.type === "execution_recorded" &&
+                    entry.execution?.id
+                ) {
+
+                    // РЎРѕРІРјРµСЃС‚РёРјРѕСЃС‚СЊ СЃ РѕРїРµСЂР°С†РёСЏРјРё,
+                    // СЃРѕР·РґР°РЅРЅС‹РјРё РїСЂРµРґС‹РґСѓС‰РёРјРё РІРµСЂСЃРёСЏРјРё РѕСЂРєРµСЃС‚СЂР°С‚РѕСЂР°.
+                    const restoredExecution: DefenseExecution = {
+                        ...entry.execution,
+
+                        compromisedServerIds:
+                            entry.execution.compromisedServerIds ?? [],
+
+                        eligibleDestinationServerIds:
+                            entry.execution.eligibleDestinationServerIds ?? [],
+
+                        servers: (entry.execution.servers ?? []).map(
+                            node => ({
+                                ...node,
+
+                                compromised:
+                                    node.compromised ?? false,
+
+                                eligibleDestination:
+                                    node.eligibleDestination ??
+                                    (
+                                        node.online &&
+                                        node.storageAccessible
+                                    )
+                            })
+                        )
+                    };
+
+                    this.executions.push(
+                        restoredExecution
+                    );
+                }
+
+            } catch {
+                console.warn(
+                    "[ORCHESTRATOR] Skipping invalid journal entry."
+                );
+            }
+        }
+
+        this.initialized = true;
+
+        console.log(
+            `[ORCHESTRATOR] Restored ${this.executions.length} executions.`
+        );
+    }
+
+    // РџРѕР»СѓС‡РµРЅРёРµ РёСЃС‚РѕСЂРёРё РѕРїРµСЂР°С†РёР№.
+    public getExecutions(): DefenseExecution[] {
+
+        this.ensureInitialized();
+
+        return [...this.executions].sort(
+            (a, b) =>
+                Date.parse(b.startedAt) -
+                Date.parse(a.startedAt)
+        );
+    }
+
+    // РџРѕР»СѓС‡РµРЅРёРµ СѓСЃРїРµС€РЅРѕ РїРѕРґРіРѕС‚РѕРІР»РµРЅРЅРѕР№ РѕРїРµСЂР°С†РёРё.
+    public getPreparedExecution(
+        incidentId: string,
+        executionId: string
+    ): DefenseExecution | undefined {
+
+        this.ensureInitialized();
+
+        return this.executions.find(
+            execution =>
+                execution.id === executionId &&
+                execution.incidentId === incidentId &&
+                execution.mode === "simulation" &&
+                execution.status === "simulation_completed" &&
+                execution.policy.approved &&
+                !!execution.inventory &&
+                !!execution.transferPlan
+        );
+    }
+
+    // Р—Р°РїСѓСЃРє РїСЂРµРґРІР°СЂРёС‚РµР»СЊРЅРѕР№ РїСЂРѕРІРµСЂРєРё Р·Р°С‰РёС‚РЅРѕР№ РѕРїРµСЂР°С†РёРё.
+    public async execute(
+        incidentId: string
+    ): Promise<DefenseExecutionResult> {
+
+        this.ensureInitialized();
+
+        const incident = this.defenseController
+            .getIncidents()
+            .find(item => item.id === incidentId);
+
+        if (!incident) {
+            return {
+                status: "not_found"
+            };
+        }
+
+        if (incident.status !== "confirmed") {
+            return {
+                status: "not_confirmed",
+                incidentStatus: incident.status
+            };
+        }
+
+        // РќРµ СЂР°Р·СЂРµС€Р°РµРј РїРѕРІС‚РѕСЂРЅСѓСЋ РїРѕРґРіРѕС‚РѕРІРєСѓ СѓР¶Рµ РІС‹РїРѕР»РЅРµРЅРЅРѕР№ РѕРїРµСЂР°С†РёРё.
+        const previousExecution = this.executions.find(
+            execution =>
+                execution.incidentId === incidentId &&
+                execution.status === "simulation_completed"
+        );
+
+        if (previousExecution) {
+            return {
+                status: "already_executed",
+                execution: previousExecution
+            };
+        }
+
+        // Р—Р°С‰РёС‚Р° РѕС‚ РѕРґРЅРѕРІСЂРµРјРµРЅРЅРѕРіРѕ Р·Р°РїСѓСЃРєР° РѕРґРЅРѕР№ РѕРїРµСЂР°С†РёРё.
+        if (this.runningIncidents.has(incidentId)) {
+            return {
+                status: "already_running"
+            };
+        }
+
+        this.runningIncidents.add(incidentId);
+
+        try {
+
+            const startedAt = new Date().toISOString();
+
+            // 1. РџРѕР»СѓС‡Р°РµРј РїРѕР»РЅСѓСЋ РёСЃС‚РѕСЂРёСЋ РєРѕРјРїСЂРѕРјРµС‚Р°С†РёРё.
+            const compromisedServerIds =
+                this.defenseController.getCompromisedServerIds();
+
+            // 2. РћРїСЂРµРґРµР»СЏРµРј СЃРѕСЃС‚РѕСЏРЅРёРµ РєР°Р¶РґРѕРіРѕ СЃРµСЂРІРµСЂР°.
+            const serverChecks =
+                await this.inspectInfrastructure(
+                    compromisedServerIds
+                );
+
+            // 3. РџСЂРѕРІРµСЂСЏРµРј РїСЂРµРґРІР°СЂРёС‚РµР»СЊРЅС‹Рµ СѓСЃР»РѕРІРёСЏ.
+            const policyResult =
+                this.defensePolicy.evaluate(
+                    incident,
+                    serverChecks,
+                    compromisedServerIds
+                );
+
+            const additionalChecks: {
+                name: string;
+                passed: boolean;
+                details: string;
+            }[] = [];
+
+            let inventory: FileInventorySnapshot | undefined;
+
+            let transferPlan: TransferPlan | undefined;
+
+            let additionalFailureReason:
+                string | undefined;
+
+            let eligibleDestinationServerIds: string[] = [];
+
+            // 4. РЎРѕР±РёСЂР°РµРј РёРЅРІРµРЅС‚Р°СЂРёР·Р°С†РёСЋ,
+            // С‚РѕР»СЊРєРѕ РµСЃР»Рё РѕСЃРЅРѕРІРЅС‹Рµ РїСЂРѕРІРµСЂРєРё РїСЂРѕС€Р»Рё.
+            if (policyResult.approved) {
+
+                try {
+
+                    inventory =
+                        await this.inventoryManager.collect(
+                            this.servers
+                        );
+
+                    const inventoriedServerIds = new Set(
+                        inventory.servers.map(
+                            server => server.serverId
+                        )
+                    );
+
+                    // РџСЂРѕРІРµСЂСЏРµРј, СѓРґР°Р»РѕСЃСЊ Р»Рё РїСЂРѕС‡РёС‚Р°С‚СЊ С„Р°Р№Р»С‹
+                    // РєР°Р¶РґРѕРіРѕ СЃРєРѕРјРїСЂРѕРјРµС‚РёСЂРѕРІР°РЅРЅРѕРіРѕ РёСЃС‚РѕС‡РЅРёРєР°.
+                    const missingCompromisedSources =
+                        compromisedServerIds.filter(
+                            serverId =>
+                                !inventoriedServerIds.has(serverId)
+                        );
+
+                    const compromisedSourcesAvailable =
+                        missingCompromisedSources.length === 0;
+
+                    additionalChecks.push({
+                        name: "compromised_source_inventory",
+
+                        passed: compromisedSourcesAvailable,
+
+                        details: compromisedSourcesAvailable
+                            ? "All compromised server storages were inventoried"
+                            : "Unavailable compromised sources: " +
+                                missingCompromisedSources.join(", ")
+                    });
+
+                    // РџРѕР»СѓС‡Р°С‚РµР»Рё РґРѕР»Р¶РЅС‹ Р±С‹С‚СЊ Р±РµР·РѕРїР°СЃРЅС‹РјРё,
+                    // РІРєР»СЋС‡С‘РЅРЅС‹РјРё Рё РїРѕР»РЅРѕСЃС‚СЊСЋ РїСЂРѕРІРµСЂРµРЅРЅС‹РјРё.
+                    eligibleDestinationServerIds =
+                        serverChecks
+                            .filter(
+                                server =>
+                                    server.eligibleDestination &&
+                                    inventoriedServerIds.has(server.serverId)
+                            )
+                            .map(server => server.serverId);
+
+                    const safeDestinationInventoryAvailable =
+                        eligibleDestinationServerIds.length > 0;
+
+                    additionalChecks.push({
+                        name: "safe_destination_inventory",
+
+                        passed: safeDestinationInventoryAvailable,
+
+                        details: safeDestinationInventoryAvailable
+                            ? `${eligibleDestinationServerIds.length} safe destination servers inventoried`
+                            : "No safe destination server has a complete inventory"
+                    });
+
+                    // РќРµРґРѕСЃС‚СѓРїРЅРѕСЃС‚СЊ РїРѕСЃС‚РѕСЂРѕРЅРЅРµРіРѕ СЃРµСЂРІРµСЂР°
+                    // РЅРµ РјРµС€Р°РµС‚ РёРЅРІРµРЅС‚Р°СЂРёР·Р°С†РёРё РѕСЃС‚Р°Р»СЊРЅС‹С….
+                    additionalChecks.push({
+                        name: "inventory_scan",
+
+                        passed: true,
+
+                        details:
+                            `Successfully inventoried ${inventory.servers.length} ` +
+                            `of ${inventory.totalServers} servers. ` +
+                            `${inventory.totalFiles} files and ` +
+                            `${inventory.totalBytes} bytes scanned. ` +
+                            `${inventory.unavailableServers.length} servers unavailable.`
+                    });
+
+                    // 5. РЎРѕР·РґР°С‘Рј РґРёРЅР°РјРёС‡РµСЃРєРёР№ РїР»Р°РЅ,
+                    // РµСЃР»Рё РЅРµРѕР±С…РѕРґРёРјС‹Рµ РёСЃС‚РѕС‡РЅРёРєРё Рё РїРѕР»СѓС‡Р°С‚РµР»Рё РґРѕСЃС‚СѓРїРЅС‹.
+                    if (
+                        compromisedSourcesAvailable &&
+                        safeDestinationInventoryAvailable
+                    ) {
+
+                        try {
+
+                            transferPlan =
+                                this.transferPlanner.createPlan(
+                                    incidentId,
+                                    inventory,
+                                    this.servers,
+                                    compromisedServerIds,
+
+                                    serverChecks.map(server => ({
+                                        serverId: server.serverId,
+                                        online: server.online,
+                                        storageAccessible:
+                                            server.storageAccessible,
+                                        compromised: server.compromised
+                                    }))
+                                );
+
+                            additionalChecks.push({
+                                name: "dynamic_transfer_plan",
+
+                                passed: true,
+
+                                details:
+                                    `Created ${transferPlan.stages.length} stages ` +
+                                    `with ${transferPlan.totalTransferItems} transfer items ` +
+                                    `across ${transferPlan.eligibleServerIds.length} safe destinations.`
+                            });
+
+                        } catch (error) {
+
+                            additionalFailureReason =
+                                "dynamic_transfer_plan_failed";
+
+                            additionalChecks.push({
+                                name: "dynamic_transfer_plan",
+
+                                passed: false,
+
+                                details: error instanceof Error
+                                    ? error.message
+                                    : "Unknown transfer planning error"
+                            });
+                        }
+
+                    } else {
+
+                        additionalFailureReason =
+                            "transfer_endpoints_unavailable";
+                    }
+
+                    // Р’РђР–РќРћ:
+                    // РџР»Р°РЅ СѓР¶Рµ РґРёРЅР°РјРёС‡РµСЃРєРёР№, РЅРѕ С„Р°РєС‚РёС‡РµСЃРєРёР№ РґРІРёР¶РѕРє
+                    // РїРµСЂРµРґР°С‡Рё РїРѕРєР° РёСЃРїРѕР»СЊР·СѓРµС‚ СЃС‚Р°СЂС‹Р№ Р»РёРЅРµР№РЅС‹Р№ РјРµС…Р°РЅРёР·Рј.
+                    // Р”Рѕ РµРіРѕ РѕР±РЅРѕРІР»РµРЅРёСЏ РёСЃРїРѕР»РЅРµРЅРёРµ РЅР°РјРµСЂРµРЅРЅРѕ Р·Р°РїСЂРµС‰РµРЅРѕ.
+                    if (transferPlan) {
+
+                        additionalChecks.push({
+                            name: "direct_transfer_engine",
+
+                            passed: false,
+
+                            details:
+                                "Dynamic plan created successfully. " +
+                                "Actual execution is blocked until TransferManager, " +
+                                "ServerNode and TransferExecutionEngine support direct routing."
+                        });
+
+                        additionalFailureReason =
+                            "dynamic_transfer_execution_not_ready";
+                    }
+
+                } catch (error) {
+
+                    additionalFailureReason =
+                        "file_inventory_failed";
+
+                    additionalChecks.push({
+                        name: "inventory_scan",
+
+                        passed: false,
+
+                        details: error instanceof Error
+                            ? error.message
+                            : "Unknown inventory error"
+                    });
+                }
+            }
+
+            // 6. Р¤РѕСЂРјРёСЂСѓРµРј РёС‚РѕРіРѕРІСѓСЋ РѕС†РµРЅРєСѓ.
+            const finalPolicy: DefensePolicyEvaluation = {
+                approved:
+                    policyResult.approved &&
+                    additionalChecks.every(
+                        check => check.passed
+                    ),
+
+                reason: !policyResult.approved
+                    ? policyResult.reason
+                    : additionalFailureReason ?? "preflight_passed",
+
+                checks: [
+                    ...policyResult.checks,
+                    ...additionalChecks
+                ]
+            };
+
+            // 7. Р¤РёРєСЃРёСЂСѓРµРј РґРµР№СЃС‚РІРёСЏ, РєРѕС‚РѕСЂС‹Рµ СѓРґР°Р»РѕСЃСЊ РїРѕРґРіРѕС‚РѕРІРёС‚СЊ.
+            const plannedActions = transferPlan
+                ? [
+                    "validate_confirmed_incident",
+                    "load_compromise_history",
+                    "inspect_server_availability",
+                    "identify_safe_destination_servers",
+                    "inventory_accessible_storage",
+                    "calculate_sha256_checksums",
+                    "build_dynamic_transfer_plan",
+                    "await_direct_transfer_engine_upgrade"
+                ]
+                : [];
+
+            const completedAt = new Date().toISOString();
+
+            const execution: DefenseExecution = {
+                id: randomUUID(),
+
+                incidentId,
+
+                startedAt,
+                completedAt,
+
+                mode: "simulation",
+
+                status: finalPolicy.approved
+                    ? "simulation_completed"
+                    : "blocked",
+
+                policy: finalPolicy,
+
+                servers: serverChecks,
+
+                compromisedServerIds: [
+                    ...compromisedServerIds
+                ],
+
+                eligibleDestinationServerIds: [
+                    ...eligibleDestinationServerIds
+                ],
+
+                ...(inventory ? { inventory } : {}),
+
+                ...(transferPlan ? { transferPlan } : {}),
+
+                plannedActions
+            };
+
+            // 8. РЎРѕС…СЂР°РЅСЏРµРј СЂРµР·СѓР»СЊС‚Р°С‚ РїСЂРѕРІРµСЂРєРё.
+            const entry: DefenseExecutionLogEntry = {
+                type: "execution_recorded",
+                execution
+            };
+
+            await mkdir(
+                path.dirname(this.logPath),
+                { recursive: true }
+            );
+
+            await appendFile(
+                this.logPath,
+                JSON.stringify(entry) + "\n",
+                "utf8"
+            );
+
+            this.executions.push(execution);
+
+            console.log(
+                `[ORCHESTRATOR] Execution ${execution.id}: ${execution.status}`
+            );
+
+            if (execution.status === "blocked") {
+                return {
+                    status: "blocked",
+                    execution
+                };
+            }
+
+            return {
+                status: "completed",
+                execution
+            };
+
+        } finally {
+            this.runningIncidents.delete(incidentId);
+        }
+    }
+
+    // РџСЂРѕРІРµСЂРєР° СЃРѕСЃС‚РѕСЏРЅРёСЏ СЃРµСЂРІРµСЂРѕРІ Рё С„Р°Р№Р»РѕРІС‹С… С…СЂР°РЅРёР»РёС‰.
+    private async inspectInfrastructure(
+        compromisedServerIds: string[]
+    ): Promise<DefenseNodeCheck[]> {
+
+        const compromisedSet = new Set(
+            compromisedServerIds
+        );
+
+        return Promise.all(
+            this.servers.map(
+                async (server, index) => {
+
+                    const online = server.isRunning();
+
+                    let storageAccessible = false;
+                    let fileCount: number | null = null;
+                    let storageError: string | undefined;
+
+                    try {
+
+                        const entries = await readdir(
+                            server.storageDirectory,
+                            {
+                                withFileTypes: true
+                            }
+                        );
+
+                        storageAccessible = true;
+
+                        fileCount = entries.filter(
+                            entry => entry.isFile()
+                        ).length;
+
+                    } catch (error) {
+
+                        storageAccessible = false;
+
+                        storageError = error instanceof Error
+                            ? error.message
+                            : "Unknown storage error";
+                    }
+
+                    const expectedNextServerId =
+                        index < this.servers.length - 1
+                            ? this.servers[index + 1].id
+                            : null;
+
+                    const compromised =
+                        compromisedSet.has(server.id);
+
+                    // РЎРєРѕРјРїСЂРѕРјРµС‚РёСЂРѕРІР°РЅРЅС‹Р№ СЃРµСЂРІРµСЂ РЅРёРєРѕРіРґР°
+                    // РЅРµ РїРѕРїР°РґР°РµС‚ РІ СЃРїРёСЃРѕРє РїРѕР»СѓС‡Р°С‚РµР»РµР№.
+                    const eligibleDestination =
+                        !compromised &&
+                        online &&
+                        storageAccessible;
+
+                    return {
+                        serverId: server.id,
+
+                        online,
+
+                        storageAccessible,
+
+                        fileCount,
+
+                        nextServerId:
+                            server.getNextServer()?.id ?? null,
+
+                        expectedNextServerId,
+
+                        compromised,
+
+                        eligibleDestination,
+
+                        ...(storageError
+                            ? { storageError }
+                            : {})
+                    };
+                }
+            )
+        );
+    }
+
+    private ensureInitialized(): void {
+
+        if (!this.initialized) {
+            throw new Error(
+                "DefenseOrchestrator has not been initialized"
+            );
+        }
+    }
+}
+
+
+==================================================
+ФАЙЛ: C:\Users\Я\Desktop\Server_Defence\data-protection\src\security\DefensePolicy.ts
+==================================================
+import type { DefenseIncident } from "./DefenseController";
+
+export interface DefenseNodeCheck {
+    serverId: string;
+
+    online: boolean;
+    storageAccessible: boolean;
+
+    fileCount: number | null;
+
+    nextServerId: string | null;
+    expectedNextServerId: string | null;
+
+    compromised: boolean;
+    eligibleDestination: boolean;
+
+    storageError?: string;
+}
+
+export interface DefensePolicyCheck {
+    name: string;
+    passed: boolean;
+    details: string;
+}
+
+export interface DefensePolicyEvaluation {
+    approved: boolean;
+    reason: string;
+    checks: DefensePolicyCheck[];
+}
+
+export class DefensePolicy {
+
+    public evaluate(
+        incident: DefenseIncident,
+        nodes: DefenseNodeCheck[],
+        compromisedServerIds: string[] =
+            incident.affectedServerIds ?? []
+    ): DefensePolicyEvaluation {
+
+        const compromisedIds = Array.from(
+            new Set(compromisedServerIds)
+        );
+
+        const configuredIds = new Set(
+            nodes.map(node => node.serverId)
+        );
+
+        const compromisedSet = new Set(compromisedIds);
+
+        // 1. РРЅС†РёРґРµРЅС‚ РґРѕР»Р¶РµРЅ Р±С‹С‚СЊ РїРѕРґС‚РІРµСЂР¶РґС‘РЅ.
+        const confirmed =
+            incident.status === "confirmed";
+
+        // 2. Р”Р»СЏ СЂР°Р±РѕС‚С‹ РёРЅС„СЂР°СЃС‚СЂСѓРєС‚СѓСЂС‹ РЅСѓР¶РЅРѕ РјРёРЅРёРјСѓРј С‚СЂРё СЃРµСЂРІРµСЂР°.
+        const serversConfigured =
+            nodes.length >= 3;
+
+        // 3. РРґРµРЅС‚РёС„РёРєР°С‚РѕСЂС‹ СЃРµСЂРІРµСЂРѕРІ РґРѕР»Р¶РЅС‹ Р±С‹С‚СЊ СѓРЅРёРєР°Р»СЊРЅС‹РјРё.
+        const uniqueServerIds =
+            configuredIds.size === nodes.length;
+
+        // 4. РџСЂРѕРІРµСЂСЏРµРј, С‡С‚Рѕ Р·Р°С‚СЂРѕРЅСѓС‚С‹Рµ С‚РµРєСѓС‰РёРј РёРЅС†РёРґРµРЅС‚РѕРј СЃРµСЂРІРµСЂС‹
+        // РґРµР№СЃС‚РІРёС‚РµР»СЊРЅРѕ РїСЂРёСЃСѓС‚СЃС‚РІСѓСЋС‚ РІ РѕР±С‰РµР№ РёСЃС‚РѕСЂРёРё РєРѕРјРїСЂРѕРјРµС‚Р°С†РёРё.
+        const incidentAffectedIds =
+            incident.affectedServerIds ?? [];
+
+        const incidentScopeValid =
+            incidentAffectedIds.length > 0 &&
+            incidentAffectedIds.every(
+                serverId =>
+                    compromisedSet.has(serverId) &&
+                    configuredIds.has(serverId)
+            );
+
+        // 5. РџСЂРѕРІРµСЂСЏРµРј, С‡С‚Рѕ РІСЃРµ РёР·РІРµСЃС‚РЅС‹Рµ СЃРєРѕРјРїСЂРѕРјРµС‚РёСЂРѕРІР°РЅРЅС‹Рµ
+        // СЃРµСЂРІРµСЂС‹ РїСЂРёСЃСѓС‚СЃС‚РІСѓСЋС‚ РІ С‚РµРєСѓС‰РµР№ РєРѕРЅС„РёРіСѓСЂР°С†РёРё.
+        const unknownCompromisedIds = compromisedIds.filter(
+            serverId => !configuredIds.has(serverId)
+        );
+
+        const compromisedServersKnown =
+            compromisedIds.length > 0 &&
+            unknownCompromisedIds.length === 0;
+
+        // 6. РЎРєРѕРјРїСЂРѕРјРµС‚РёСЂРѕРІР°РЅРЅС‹Рµ СЃРµСЂРІРµСЂС‹ РґРѕР»Р¶РЅС‹ РёРјРµС‚СЊ РґРѕСЃС‚СѓРїРЅС‹Рµ
+        // С…СЂР°РЅРёР»РёС‰Р°, С‡С‚РѕР±С‹ СЃРёСЃС‚РµРјР° РјРѕРіР»Р° РїСЂРѕС‡РёС‚Р°С‚СЊ РёС… С„Р°Р№Р»С‹.
+        const compromisedNodes = nodes.filter(
+            node => compromisedSet.has(node.serverId)
+        );
+
+        const compromisedSourceStorageAvailable =
+            compromisedServersKnown &&
+            compromisedNodes.length === compromisedIds.length &&
+            compromisedNodes.every(
+                node => node.storageAccessible
+            );
+
+        // 7. Р”РѕР»Р¶РµРЅ СЃСѓС‰РµСЃС‚РІРѕРІР°С‚СЊ С…РѕС‚СЏ Р±С‹ РѕРґРёРЅ Р±РµР·РѕРїР°СЃРЅС‹Р№ СЃРµСЂРІРµСЂ,
+        // РєРѕС‚РѕСЂС‹Р№ СЂР°Р±РѕС‚Р°РµС‚ Рё РёРјРµРµС‚ РґРѕСЃС‚СѓРїРЅРѕРµ С…СЂР°РЅРёР»РёС‰Рµ.
+        const eligibleDestinations = nodes.filter(
+            node =>
+                node.eligibleDestination &&
+                !node.compromised
+        );
+
+        const safeDestinationAvailable =
+            eligibleDestinations.length > 0;
+
+        // 8. РџСЂРѕРІРµСЂСЏРµРј РёСЃС…РѕРґРЅС‹Рµ СЃРІСЏР·Рё СЃРµСЂРІРµСЂРѕРІ.
+        // РџСЂРё СЌС‚РѕРј РЅРµ С‚СЂРµР±СѓРµРј, С‡С‚РѕР±С‹ РєР°Р¶РґС‹Р№ СЃРµСЂРІРµСЂ Р±С‹Р» РІРєР»СЋС‡С‘РЅ.
+        const chainValid =
+            nodes.length > 0 &&
+            nodes.every(
+                node =>
+                    node.nextServerId ===
+                    node.expectedNextServerId
+            );
+
+        const checks: DefensePolicyCheck[] = [
+
+            {
+                name: "confirmed_incident",
+                passed: confirmed,
+                details: confirmed
+                    ? "Incident was confirmed by administrator"
+                    : "Incident has not been confirmed"
+            },
+
+            {
+                name: "minimum_server_count",
+                passed: serversConfigured,
+                details: serversConfigured
+                    ? `${nodes.length} servers configured`
+                    : `At least 3 servers are required, found ${nodes.length}`
+            },
+
+            {
+                name: "unique_server_ids",
+                passed: uniqueServerIds,
+                details: uniqueServerIds
+                    ? "All server identifiers are unique"
+                    : "Duplicate server identifiers detected"
+            },
+
+            {
+                name: "incident_scope",
+                passed: incidentScopeValid,
+                details: incidentScopeValid
+                    ? "Affected servers are included in the compromise history"
+                    : "Incident contains invalid or unknown affected servers"
+            },
+
+            {
+                name: "compromised_servers_known",
+                passed: compromisedServersKnown,
+                details: compromisedServersKnown
+                    ? "All compromised servers exist in the current configuration"
+                    : `Unknown compromised servers: ${unknownCompromisedIds.join(", ") || "none identified"}`
+            },
+
+            {
+                name: "compromised_source_storage",
+                passed: compromisedSourceStorageAvailable,
+                details: compromisedSourceStorageAvailable
+                    ? "Storage of every compromised server is accessible"
+                    : "One or more compromised server storages are unavailable"
+            },
+
+            {
+                name: "safe_destination_available",
+                passed: safeDestinationAvailable,
+                details: safeDestinationAvailable
+                    ? `${eligibleDestinations.length} safe destination servers available`
+                    : "No online and accessible safe destination server found"
+            },
+
+            {
+                name: "chain_integrity",
+                passed: chainValid,
+                details: chainValid
+                    ? "Configured server topology is valid"
+                    : "Server topology contains an incorrect connection"
+            }
+        ];
+
+        const approved = checks.every(
+            check => check.passed
+        );
+
+        const allServersCompromised =
+            nodes.length > 0 &&
+            nodes.every(node => node.compromised);
+
+        return {
+            approved,
+
+            reason: approved
+                ? "preflight_passed"
+                : allServersCompromised
+                    ? "archive_required"
+                    : "preflight_checks_failed",
+
+            checks
+        };
+    }
+}
+
+
+==================================================
+ФАЙЛ: C:\Users\Я\Desktop\Server_Defence\data-protection\src\security\internalToken.ts
+==================================================
+export const INTERNAL_API_TOKEN =
+    process.env.INTERNAL_API_TOKEN ??
+    "development-only-change-me";
+
+
+==================================================
+ФАЙЛ: C:\Users\Я\Desktop\Server_Defence\data-protection\src\security\ThreatDetector.ts
+==================================================
+
+import { appendFile, mkdir } from "node:fs/promises";
+import path from "node:path";
+import type { AccessEvent } from "./AccessMonitor";
+
+export interface ThreatDetectorConfig {
+    threshold: number;
+    windowMs: number;
+    logPath: string;
+    maxTrackedAddresses?: number;
+}
+
+interface FailedAttempt {
+    timestamp: number;
+    serverId: string;
+    deviceId: string | null;
+}
+
+interface AddressState {
+    attempts: FailedAttempt[];
+    alertRaised: boolean;
+}
+
+export interface ThreatEvent {
+    timestamp: string;
+    type: "repeated_unauthorized_access";
+    sourceAddress: string;
+    attempts: number;
+    threshold: number;
+    windowMs: number;
+    serverIds: string[];
+    lastDeviceId: string | null;
+}
+
+export class ThreatDetector {
+    private readonly attemptsByAddress = new Map<
+        string,
+        AddressState
+    >();
+
+    private readonly maxTrackedAddresses: number;
+
+    constructor(
+        private readonly config: ThreatDetectorConfig,
+        private readonly onThreatDetected?: (
+            event: ThreatEvent
+        ) => Promise<void>
+    ) {
+        if (
+            !Number.isInteger(config.threshold) ||
+            config.threshold < 1
+        ) {
+            throw new Error(
+                "Threat threshold must be a positive integer"
+            );
+        }
+
+        if (
+            !Number.isFinite(config.windowMs) ||
+            config.windowMs <= 0
+        ) {
+            throw new Error(
+                "Threat detection window must be positive"
+            );
+        }
+
+        if (!config.logPath) {
+            throw new Error(
+                "Threat event log path is required"
+            );
+        }
+
+        this.maxTrackedAddresses =
+            config.maxTrackedAddresses ?? 10000;
+
+        if (
+            !Number.isInteger(this.maxTrackedAddresses) ||
+            this.maxTrackedAddresses < 1
+        ) {
+            throw new Error(
+                "Maximum tracked addresses must be positive"
+            );
+        }
+    }
+
+    public async analyze(
+        event: AccessEvent
+    ): Promise<ThreatEvent | null> {
+
+        // РЈСЃРїРµС€РЅР°СЏ Р°РІС‚РѕСЂРёР·Р°С†РёСЏ РЅРµ СЏРІР»СЏРµС‚СЃСЏ РЅР°СЂСѓС€РµРЅРёРµРј
+        if (event.authorized || !event.remoteAddress) {
+            return null;
+        }
+
+        const timestamp = Date.parse(event.timestamp);
+
+        if (!Number.isFinite(timestamp)) {
+            return null;
+        }
+
+        const address = this.normalizeAddress(
+            event.remoteAddress
+        );
+
+        let state = this.attemptsByAddress.get(address);
+
+        if (!state) {
+            // РћРіСЂР°РЅРёС‡РёРІР°РµРј РєРѕР»РёС‡РµСЃС‚РІРѕ С…СЂР°РЅРёРјС‹С… IP-Р°РґСЂРµСЃРѕРІ
+            if (
+                this.attemptsByAddress.size >=
+                this.maxTrackedAddresses
+            ) {
+                const oldestAddress =
+                    this.attemptsByAddress.keys().next().value;
+
+                if (oldestAddress !== undefined) {
+                    this.attemptsByAddress.delete(oldestAddress);
+                }
+            }
+
+            state = {
+                attempts: [],
+                alertRaised: false
+            };
+
+            this.attemptsByAddress.set(address, state);
+        }
+
+        // РЈРґР°Р»СЏРµРј РїРѕРїС‹С‚РєРё, РІС‹С€РµРґС€РёРµ Р·Р° РІСЂРµРјРµРЅРЅРѕРµ РѕРєРЅРѕ
+        const cutoff = timestamp - this.config.windowMs;
+
+        state.attempts = state.attempts.filter(
+            attempt => attempt.timestamp >= cutoff
+        );
+
+        // РџСЂРё СЃРЅРёР¶РµРЅРёРё РєРѕР»РёС‡РµСЃС‚РІР° РїРѕРїС‹С‚РѕРє РЅРёР¶Рµ РїРѕСЂРѕРіР°
+        // СЂР°Р·СЂРµС€Р°РµРј Р·Р°СЂРµРіРёСЃС‚СЂРёСЂРѕРІР°С‚СЊ РЅРѕРІРѕРµ РѕР±РЅР°СЂСѓР¶РµРЅРёРµ
+        if (
+            state.attempts.length <
+            this.config.threshold
+        ) {
+            state.alertRaised = false;
+        }
+
+        // Р”РѕР±Р°РІР»СЏРµРј РЅРѕРІСѓСЋ РЅРµСѓРґР°С‡РЅСѓСЋ РїРѕРїС‹С‚РєСѓ
+        state.attempts.push({
+            timestamp,
+            serverId: event.serverId,
+            deviceId: event.deviceId
+        });
+
+        // РџРѕСЂРѕРі РїРѕРєР° РЅРµ РґРѕСЃС‚РёРіРЅСѓС‚
+        if (
+            state.attempts.length <
+            this.config.threshold
+        ) {
+            return null;
+        }
+
+        // РЈРІРµРґРѕРјР»РµРЅРёРµ РґР»СЏ СЌС‚РѕРіРѕ РїРµСЂРёРѕРґР° СѓР¶Рµ СЃС„РѕСЂРјРёСЂРѕРІР°РЅРѕ
+        if (state.alertRaised) {
+            return null;
+        }
+
+        const threatEvent: ThreatEvent = {
+            timestamp: event.timestamp,
+            type: "repeated_unauthorized_access",
+            sourceAddress: address,
+            attempts: state.attempts.length,
+            threshold: this.config.threshold,
+            windowMs: this.config.windowMs,
+            serverIds: [
+                ...new Set(
+                    state.attempts.map(
+                        attempt => attempt.serverId
+                    )
+                )
+            ],
+            lastDeviceId: event.deviceId
+        };
+
+        // РџСЂРµРґРѕС‚РІСЂР°С‰Р°РµРј РґСѓР±Р»РёСЂРѕРІР°РЅРёРµ СѓРІРµРґРѕРјР»РµРЅРёР№
+        // РїСЂРё РѕРґРЅРѕРІСЂРµРјРµРЅРЅС‹С… Р·Р°РїСЂРѕСЃР°С…
+        state.alertRaised = true;
+
+        try {
+            await mkdir(
+                path.dirname(this.config.logPath),
+                { recursive: true }
+            );
+
+            await appendFile(
+                this.config.logPath,
+                JSON.stringify(threatEvent) + "\n",
+                "utf8"
+            );
+
+            console.warn(
+                `[THREAT] Repeated unauthorized access: ${address}`
+            );
+
+            // РџРµСЂРµРґР°С‘Рј РѕР±РЅР°СЂСѓР¶РµРЅРЅСѓСЋ СѓРіСЂРѕР·Сѓ РєРѕРЅС‚СЂРѕР»Р»РµСЂСѓ
+            if (this.onThreatDetected) {
+                await this.onThreatDetected(threatEvent);
+            }
+
+            return threatEvent;
+
+            } catch (error) {
+                state.alertRaised = false;
+                throw error;
+            }
+    }
+
+    private normalizeAddress(address: string): string {
+        // РџСЂРёРІРѕРґРёРј IPv4-mapped IPv6 Рє РѕР±С‹С‡РЅРѕРјСѓ IPv4
+        return address.replace(/^::ffff:/i, "");
+    }
+}
+
+
+
+==================================================
+ФАЙЛ: C:\Users\Я\Desktop\Server_Defence\data-protection\src\server\ServerNode.ts
+==================================================
+import express, { type Express } from "express";
+import type { Server } from "node:http";
+import path from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { INTERNAL_API_TOKEN } from "../security/internalToken";
+import { AccessMonitor } from "../security/AccessMonitor";
+import { ThreatDetector } from "../security/ThreatDetector";
+import { DefenseController } from "../security/DefenseController";
+import type {
+    DefenseExecution,
+    DefenseExecutionResult
+} from "../security/DefenseOrchestrator";
+
+import type {
+    TransferExecutionRecord,
+    TransferExecutionResult
+} from "../transfer/TransferExecutionEngine";
+
+export interface ServerConfig {
+    id: string;
+    port: number;
+}
+
+export interface ServerLink {
+    id: string;
+    url: string;
+}
+
+export class ServerNode {
+    private app: Express;
+    private httpServer?: Server;
+
+    private previousServer: ServerLink | null = null;
+    private nextServer: ServerLink | null = null;
+    private readonly knownServerIds = new Set<string>();
+
+    private transferHandler?: (fileNames: string[]) => Promise<void>;
+
+    private defenseExecutionHandler?: (
+        incidentId: string
+    ) => Promise<DefenseExecutionResult>;
+
+    private defenseExecutionsProvider?: () => DefenseExecution[];
+
+    private transferExecutionHandler?: (
+        incidentId: string,
+        simulationId: string
+    ) => Promise<TransferExecutionResult>;
+
+    private transferExecutionsProvider?: () =>
+        TransferExecutionRecord[];
+
+    private readonly storageDir: string;
+
+    constructor(
+    private readonly config: ServerConfig,
+    private readonly accessMonitor: AccessMonitor,
+    private readonly threatDetector: ThreatDetector,
+    private readonly defenseController: DefenseController
+    ) {
+        this.app = express();
+
+        this.storageDir = path.resolve(
+            process.cwd(),
+            "storage",
+            config.id
+        );
+
+        this.configureRoutes();
+    }
+
+    public get id(): string {
+        return this.config.id;
+    }
+
+    public get port(): number {
+        return this.config.port;
+    }
+
+    public isRunning(): boolean {
+        return this.httpServer?.listening === true;
+    }
+
+    public get storageDirectory(): string {
+        return this.storageDir;
+    }
+
+    public getPreviousServer(): ServerLink | null {
+    return this.previousServer;
+}
+
+    public setPreviousServer(server: ServerLink | null): void {
+        this.previousServer = server;
+    }
+
+    public getNextServer(): ServerLink | null {
+        return this.nextServer;
+    }
+
+    public setNextServer(server: ServerLink | null): void {
+        this.nextServer = server;
+    }
+
+    public registerKnownServerIds(serverIds: string[]): void {
+
+    const uniqueIds = new Set(serverIds);
+
+    if (
+        uniqueIds.size !== serverIds.length ||
+        !uniqueIds.has(this.config.id)
+    ) {
+        throw new Error(
+            `Invalid server registry for ${this.config.id}`
+        );
+    }
+
+    this.knownServerIds.clear();
+
+    for (const serverId of uniqueIds) {
+        this.knownServerIds.add(serverId);
+    }
+}
+
+    public getBaseUrl(): string {
+        return `http://127.0.0.1:${this.config.port}`;
+    }
+
+    public registerTransferHandler(
+        handler: (fileNames: string[]) => Promise<void>
+    ): void {
+        this.transferHandler = handler;
+    }
+
+    public registerDefenseExecutionHandler(
+        handler: (
+            incidentId: string
+        ) => Promise<DefenseExecutionResult>,
+
+        executionsProvider: () => DefenseExecution[]
+    ): void {
+
+        this.defenseExecutionHandler = handler;
+
+        this.defenseExecutionsProvider =
+            executionsProvider;
+    }
+
+    public registerTransferExecutionHandler(
+    handler: (
+        incidentId: string,
+        simulationId: string
+    ) => Promise<TransferExecutionResult>,
+
+        executionsProvider: () => TransferExecutionRecord[]
+    ): void {
+
+        this.transferExecutionHandler = handler;
+
+        this.transferExecutionsProvider =
+            executionsProvider;
+    }
+
+
+    private configureRoutes(): void {
+        this.app.use(express.json());
+        // РџСЂРѕРІРµСЂРєР° РґРѕСЃС‚СѓРїР° СѓСЃС‚СЂРѕР№СЃС‚РІР°
+        this.app.post("/client/access", async (req, res) => {
+
+            const deviceId = req.header("x-device-id") ?? "";
+            const deviceToken = req.header("x-device-token") ?? "";
+
+            // РџСЂРѕРІРµСЂСЏРµРј СѓСЃС‚СЂРѕР№СЃС‚РІРѕ
+            const result = this.accessMonitor.checkDevice(
+                deviceId,
+                deviceToken
+            );
+
+            // Р¤РѕСЂРјРёСЂСѓРµРј СЃРѕР±С‹С‚РёРµ Р±РµР·РѕРїР°СЃРЅРѕСЃС‚Рё
+            const event = {
+                timestamp: new Date().toISOString(),
+                serverId: this.config.id,
+                deviceId: deviceId ? deviceId.slice(0, 128) : null,
+                remoteAddress: req.socket.remoteAddress ?? null,
+                authorized: result.authorized,
+                reason: result.reason
+            };
+
+            // Р—Р°РїРёСЃС‹РІР°РµРј СЃРѕР±С‹С‚РёРµ
+            try {
+                await this.accessMonitor.recordAttempt(event);
+            } catch (error) {
+                console.error("[SECURITY] Failed to write event:", error);
+
+                res.status(500).json({
+                    error: "Security event logging failed"
+                });
+
+                return;
+            }
+
+            // РђРЅР°Р»РёР·РёСЂСѓРµРј СЃРѕР±С‹С‚РёРµ РЅР° РїСЂРµРґРјРµС‚ РїРѕРґРѕР·СЂРёС‚РµР»СЊРЅРѕР№ Р°РєС‚РёРІРЅРѕСЃС‚Рё
+            try {
+                const threat = await this.threatDetector.analyze(event);
+
+                if (threat) {
+                    console.warn(
+                        `[THREAT] Detected on ${this.config.id}: ` +
+                        `${threat.attempts} failed attempts from ${threat.sourceAddress}`
+                    );
+                }
+
+            } catch (error) {
+                console.error(
+                    "[THREAT] Analysis failed:",
+                    error
+                );
+            }
+
+            // Р•СЃР»Рё СѓСЃС‚СЂРѕР№СЃС‚РІРѕ РЅРµ РѕРґРѕР±СЂРµРЅРѕ
+            if (!result.authorized) {
+
+                console.warn(
+                    `[SECURITY] Unauthorized device detected on ${this.config.id}`
+                );
+
+                res.status(401).json({
+                    status: "denied",
+                    serverId: this.config.id,
+                    reason: result.reason
+                });
+
+                return;
+            }
+
+            // Р•СЃР»Рё СѓСЃС‚СЂРѕР№СЃС‚РІРѕ РѕРґРѕР±СЂРµРЅРѕ
+            res.json({
+                status: "approved",
+                serverId: this.config.id,
+                deviceId
+            });
+        });
+        // РџСЂРѕРІРµСЂРєР° СЃРѕСЃС‚РѕСЏРЅРёСЏ СЃРµСЂРІРµСЂР°
+        this.app.get("/health", (_req, res) => {
+            res.json({
+                status: "online",
+                serverId: this.config.id,
+                port: this.config.port
+            });
+        });
+
+        // РћР±С‰Р°СЏ РёРЅС„РѕСЂРјР°С†РёСЏ
+        this.app.get("/", (_req, res) => {
+            res.json({
+                message: "Data Protection Server",
+                id: this.config.id
+            });
+        });
+
+        // РРЅС„РѕСЂРјР°С†РёСЏ Рѕ С†РµРїРѕС‡РєРµ
+        this.app.get("/chain", (_req, res) => {
+            res.json({
+                serverId: this.config.id,
+                previous: this.previousServer,
+                next: this.nextServer
+            });
+        });
+
+
+        // РџРѕР»СѓС‡РµРЅРёРµ РёРЅС„РѕСЂРјР°С†РёРё РѕР± РёРЅС†РёРґРµРЅС‚Р°С…
+        this.app.get(
+            "/admin/defense/incidents",
+            (req, res) => {
+
+                if (
+                    req.header("x-internal-token") !==
+                    INTERNAL_API_TOKEN
+                ) {
+                    res.status(401).json({
+                        error: "Unauthorized"
+                    });
+
+                    return;
+                }
+
+                res.json({
+                    status: "ok",
+                    ...this.defenseController.getSnapshot()
+                });
+            }
+        );
+
+        // РџСЂРёРЅСЏС‚РёРµ СЂРµС€РµРЅРёСЏ РїРѕ РёРЅС†РёРґРµРЅС‚Сѓ
+        this.app.post(
+            "/admin/defense/incidents/:id/decision",
+            async (req, res) => {
+
+                if (
+                    req.header("x-internal-token") !==
+                    INTERNAL_API_TOKEN
+                ) {
+                    res.status(401).json({
+                        error: "Unauthorized"
+                    });
+
+                    return;
+                }
+
+                const decision: unknown =
+                    req.body?.decision;
+
+                if (
+                    decision !== "confirm" &&
+                    decision !== "dismiss"
+                ) {
+                    res.status(400).json({
+                        error: "Decision must be confirm or dismiss"
+                    });
+
+                    return;
+                }
+
+                const rawAffectedServerIds: unknown =
+                    req.body?.affectedServerIds;
+
+                let affectedServerIds: string[] = [];
+
+                if (decision === "confirm") {
+
+                    if (
+                        !Array.isArray(rawAffectedServerIds) ||
+                        rawAffectedServerIds.length === 0 ||
+                        !rawAffectedServerIds.every(
+                            (id: unknown) =>
+                                typeof id === "string" &&
+                                id.trim().length > 0 &&
+                                id.trim().length <= 128
+                        )
+                    ) {
+                        res.status(400).json({
+                            error: "Confirmation requires affectedServerIds array"
+                        });
+
+                        return;
+                    }
+
+                    affectedServerIds = Array.from(
+                        new Set(
+                            rawAffectedServerIds.map(
+                                (id: string) => id.trim()
+                            )
+                        )
+                    );
+                }
+
+
+                const operatorId = (
+                    req.header("x-operator-id") ??
+                    "local-admin"
+                ).slice(0, 128);
+
+                try {
+                    const result =
+                        await this.defenseController.decideIncident(
+                            req.params.id,
+                            decision,
+                            operatorId,
+                            affectedServerIds
+                        );
+
+                    if (result.status === "not_found") {
+                        res.status(404).json({
+                            error: "Incident not found"
+                        });
+
+                        return;
+                    }
+
+                    if (result.status === "already_decided") {
+                        res.status(409).json({
+                            error: "Incident has already been decided",
+                            incident: result.incident
+                        });
+
+                        return;
+                    }
+
+                    res.json({
+                        status: "updated",
+                        incident: result.incident,
+                        compromisedServerIds:
+                        this.defenseController.getCompromisedServerIds()
+                    });
+
+                } catch (error) {
+                    console.error(
+                        "[DEFENSE] Decision error:",
+                        error
+                    );
+
+                    res.status(500).json({
+                        error: "Failed to update incident"
+                    });
+                }
+            }
+        );
+
+        // РџРѕР»СѓС‡РµРЅРёРµ РёСЃС‚РѕСЂРёРё Р·Р°С‰РёС‚РЅС‹С… РѕРїРµСЂР°С†РёР№
+        this.app.get(
+            "/admin/defense/executions",
+            (req, res) => {
+
+                if (
+                    req.header("x-internal-token") !==
+                    INTERNAL_API_TOKEN
+                ) {
+                    res.status(401).json({
+                        error: "Unauthorized"
+                    });
+
+                    return;
+                }
+
+                if (!this.defenseExecutionsProvider) {
+                    res.status(503).json({
+                        error: "Defense orchestrator unavailable"
+                    });
+
+                    return;
+                }
+
+                res.json({
+                    status: "ok",
+                    executions: this.defenseExecutionsProvider()
+                });
+            }
+        );
+
+        // РџРѕР»СѓС‡РµРЅРёРµ РёСЃС‚РѕСЂРёРё РєРѕРјРїСЂРѕРјРµС‚Р°С†РёРё СЃРµСЂРІРµСЂРѕРІ
+        this.app.get(
+            "/admin/defense/compromised-servers",
+            (req, res) => {
+
+                if (
+                    req.header("x-internal-token") !==
+                    INTERNAL_API_TOKEN
+                ) {
+                    res.status(401).json({
+                        error: "Unauthorized"
+                    });
+
+                    return;
+                }
+
+                res.json({
+                    status: "ok",
+                    compromisedServers:
+                        this.defenseController.getCompromisedServerIds(),
+                    history:
+                        this.defenseController.getCompromiseHistory()
+                });
+            }
+        );
+
+// Р—Р°РїСѓСЃРє РїСЂРµРґРІР°СЂРёС‚РµР»СЊРЅРѕР№ РїСЂРѕРІРµСЂРєРё Р·Р°С‰РёС‚РЅРѕР№ РѕРїРµСЂР°С†РёРё
+        this.app.post(
+            "/admin/defense/incidents/:id/execute",
+            async (req, res) => {
+
+                if (
+                    req.header("x-internal-token") !==
+                    INTERNAL_API_TOKEN
+                ) {
+                    res.status(401).json({
+                        error: "Unauthorized"
+                    });
+
+                    return;
+                }
+
+                if (!this.defenseExecutionHandler) {
+                    res.status(503).json({
+                        error: "Defense orchestrator unavailable"
+                    });
+
+                    return;
+                }
+
+                try {
+
+                    const result =
+                        await this.defenseExecutionHandler(
+                            req.params.id
+                        );
+
+                    switch (result.status) {
+
+                        case "completed":
+                            res.json(result);
+                            return;
+
+                        case "blocked":
+                            res.status(409).json(result);
+                            return;
+
+                        case "not_found":
+                            res.status(404).json(result);
+                            return;
+
+                        case "not_confirmed":
+                            res.status(409).json(result);
+                            return;
+
+                        case "already_executed":
+                            res.status(409).json(result);
+                            return;
+
+                        case "already_running":
+                            res.status(409).json(result);
+                            return;
+                    }
+
+                } catch (error) {
+
+                    console.error(
+                        "[ORCHESTRATOR] Execution error:",
+                        error
+                    );
+
+                    res.status(500).json({
+                        error: "Defense execution failed"
+                    });
+                }
+            }
+        );
+
+
+
+        // РџСЂРѕСЃРјРѕС‚СЂ РёСЃС‚РѕСЂРёРё С„Р°РєС‚РёС‡РµСЃРєРёС… РїРµСЂРµРґР°С‡
+        this.app.get(
+            "/admin/defense/transfer-executions",
+            (req, res) => {
+
+                if (
+                    req.header("x-internal-token") !==
+                    INTERNAL_API_TOKEN
+                ) {
+                    res.status(401).json({
+                        error: "Unauthorized"
+                    });
+
+                    return;
+                }
+
+                if (!this.transferExecutionsProvider) {
+                    res.status(503).json({
+                        error: "Transfer execution engine unavailable"
+                    });
+
+                    return;
+                }
+
+                res.json({
+                    status: "ok",
+                    executions: this.transferExecutionsProvider()
+                });
+            }
+        );
+
+        // РЇРІРЅРѕРµ СЂР°Р·СЂРµС€РµРЅРёРµ Р°РґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂР° РЅР° РєРѕРїРёСЂРѕРІР°РЅРёРµ С„Р°Р№Р»РѕРІ
+        this.app.post(
+            "/admin/defense/incidents/:id/execute-transfer",
+            async (req, res) => {
+
+                if (
+                    req.header("x-internal-token") !==
+                    INTERNAL_API_TOKEN
+                ) {
+                    res.status(401).json({
+                        error: "Unauthorized"
+                    });
+
+                    return;
+                }
+
+                if (!this.transferExecutionHandler) {
+                    res.status(503).json({
+                        error: "Transfer execution engine unavailable"
+                    });
+
+                    return;
+                }
+
+                const simulationId: unknown =
+                    req.body?.simulationId;
+
+                if (
+                    typeof simulationId !== "string" ||
+                    !simulationId.trim()
+                ) {
+                    res.status(400).json({
+                        error: "Valid simulationId is required"
+                    });
+
+                    return;
+                }
+
+                try {
+
+                    const result =
+                        await this.transferExecutionHandler(
+                            req.params.id,
+                            simulationId
+                        );
+
+                    switch (result.status) {
+
+                        case "completed":
+                            res.json(result);
+                            return;
+
+                        case "failed":
+                            res.status(500).json(result);
+                            return;
+
+                        case "blocked":
+                            res.status(409).json(result);
+                            return;
+
+                        case "not_found":
+                            res.status(404).json(result);
+                            return;
+
+                        case "not_confirmed":
+                            res.status(409).json(result);
+                            return;
+
+                        case "simulation_not_found":
+                            res.status(404).json(result);
+                            return;
+
+                        case "already_executed":
+                            res.status(409).json(result);
+                            return;
+
+                        case "already_running":
+                            res.status(409).json(result);
+                            return;
+                    }
+
+                } catch (error) {
+
+                    console.error(
+                        "[TRANSFER-ENGINE] API error:",
+                        error
+                    );
+
+                    res.status(500).json({
+                        error: "Transfer execution failed"
+                    });
+                }
+            }
+        );
+
+
+        // РџСЂРёС‘Рј С„Р°Р№Р»Р° РѕС‚ РґСЂСѓРіРѕРіРѕ СЃРµСЂРІРµСЂР°
+        // РџСЂРёС‘Рј С„Р°Р№Р»РѕРІ РѕС‚ РґСЂСѓРіРёС… СЃРµСЂРІРµСЂРѕРІ.
+        this.app.post(
+            "/internal/files",
+
+            // РџСЂРѕРІРµСЂСЏРµРј РѕС‚РїСЂР°РІРёС‚РµР»СЏ Рё РїРѕР»СѓС‡Р°С‚РµР»СЏ РґРѕ С‡С‚РµРЅРёСЏ С‚РµР»Р° Р·Р°РїСЂРѕСЃР°.
+            (req, res, next) => {
+
+                const internalToken =
+                    req.header("x-internal-token");
+
+                if (internalToken !== INTERNAL_API_TOKEN) {
+                    res.status(401).json({
+                        error: "Unauthorized"
+                    });
+
+                    return;
+                }
+
+                const sourceServerId =
+                    req.header("x-source-server-id");
+
+                if (
+                    !sourceServerId ||
+                    sourceServerId.trim() !== sourceServerId
+                ) {
+                    res.status(400).json({
+                        error: "Source server ID is required"
+                    });
+
+                    return;
+                }
+
+                if (
+                    sourceServerId === this.config.id ||
+                    !this.knownServerIds.has(sourceServerId)
+                ) {
+                    res.status(403).json({
+                        error: "Unknown or invalid source server"
+                    });
+
+                    return;
+                }
+
+                // РЎРєРѕРјРїСЂРѕРјРµС‚РёСЂРѕРІР°РЅРЅС‹Р№ СЃРµСЂРІРµСЂ РЅРµ РјРѕР¶РµС‚ РїСЂРёРЅРёРјР°С‚СЊ С„Р°Р№Р»С‹.
+                // РџСЂРё СЌС‚РѕРј РѕРЅ РјРѕР¶РµС‚ РѕСЃС‚Р°РІР°С‚СЊСЃСЏ РёСЃС‚РѕС‡РЅРёРєРѕРј РґР»СЏ СЌРІР°РєСѓР°С†РёРё.
+                const compromisedServerIds =
+                    this.defenseController.getCompromisedServerIds();
+
+                if (
+                    compromisedServerIds.includes(this.config.id)
+                ) {
+                    res.status(403).json({
+                        error: "Compromised server cannot receive files",
+                        serverId: this.config.id
+                    });
+
+                    return;
+                }
+
+                next();
+            },
+
+            express.raw({
+                type: "application/octet-stream",
+                limit: "10mb"
+            }),
+
+            async (req, res) => {
+
+                const encodedName =
+                    req.header("x-file-name");
+
+                if (
+                    !encodedName ||
+                    !Buffer.isBuffer(req.body)
+                ) {
+                    res.status(400).json({
+                        error: "Invalid file data"
+                    });
+
+                    return;
+                }
+
+                let originalName: string;
+
+                try {
+                    originalName = decodeURIComponent(encodedName);
+
+                } catch {
+                    res.status(400).json({
+                        error: "Invalid encoded file name"
+                    });
+
+                    return;
+                }
+
+                if (
+                    !originalName ||
+                    originalName !== originalName.trim() ||
+                    originalName === "." ||
+                    originalName === ".." ||
+                    originalName.includes("/") ||
+                    originalName.includes("\\") ||
+                    originalName.includes("\0") ||
+                    /[\u0000-\u001f]/.test(originalName)
+                ) {
+                    res.status(400).json({
+                        error: "Invalid file name"
+                    });
+
+                    return;
+                }
+
+                const fileData: Buffer = req.body;
+
+                const expectedHash =
+                    req.header("x-file-sha256");
+
+                if (
+                    !expectedHash ||
+                    !/^[a-f0-9]{64}$/i.test(expectedHash)
+                ) {
+                    res.status(400).json({
+                        error: "Invalid SHA-256 header"
+                    });
+
+                    return;
+                }
+
+                try {
+
+                    // РџСЂРѕРІРµСЂСЏРµРј СЃРѕРґРµСЂР¶РёРјРѕРµ РїРѕР»СѓС‡РµРЅРЅРѕРіРѕ С„Р°Р№Р»Р°.
+                    const receivedHash = createHash("sha256")
+                        .update(fileData)
+                        .digest("hex");
+
+                    if (receivedHash !== expectedHash.toLowerCase()) {
+                        res.status(400).json({
+                            error: "File integrity check failed"
+                        });
+
+                        return;
+                    }
+
+            // РЎРѕС…СЂР°РЅСЏРµРј С„Р°Р№Р», РЅРµ РїРµСЂРµР·Р°РїРёСЃС‹РІР°СЏ СЃСѓС‰РµСЃС‚РІСѓСЋС‰РёРµ.
+            const savedName =
+                await this.saveFileWithoutOverwrite(
+                    originalName,
+                    fileData
+                );
+
+            res.status(201).json({
+                status: "saved",
+                serverId: this.config.id,
+                fileName: savedName,
+                bytes: fileData.length,
+                sha256: receivedHash
+            });
+
+        } catch (error) {
+
+            console.error(
+                "[FILE] Save error:",
+                error
+            );
+
+            res.status(500).json({
+                error: error instanceof Error
+                    ? error.message
+                    : "File saving failed"
+            });
+        }
+    }
+    );
+
+        // Р СѓС‡РЅРѕР№ Р·Р°РїСѓСЃРє РїРµСЂРµРґР°С‡Рё С„Р°Р№Р»РѕРІ СЃР»РµРґСѓСЋС‰РµРјСѓ СЃРµСЂРІРµСЂСѓ
+        this.app.post(
+            "/admin/transfer-to-next",
+            async (req, res) => {
+
+                if (
+                    req.header("x-internal-token") !==
+                    INTERNAL_API_TOKEN
+                ) {
+                    res.status(401).json({
+                        error: "Unauthorized"
+                    });
+                    return;
+                }
+
+                if (!this.transferHandler) {
+                    res.status(503).json({
+                        error: "Transfer handler unavailable"
+                    });
+                    return;
+                }
+
+                const fileNames: unknown = req.body?.fileNames;
+
+                if (
+                    !Array.isArray(fileNames) ||
+                    fileNames.length === 0 ||
+                    !fileNames.every(
+                        (name: unknown) =>
+                            typeof name === "string" &&
+                            name.trim().length > 0 &&
+                            !name.includes("/") &&
+                            !name.includes("\\") &&
+                            name !== "." &&
+                            name !== ".."
+                    )
+                ) {
+                    res.status(400).json({
+                        error: "Specify valid fileNames array"
+                    });
+                    return;
+                }
+
+                try {
+                    await this.transferHandler(fileNames);
+
+                    res.json({
+                        status: "completed",
+                        serverId: this.config.id,
+                        transferredFiles: fileNames
+                    });
+
+                } catch (error) {
+                    console.error("[TRANSFER] Error:", error);
+
+                    res.status(500).json({
+                        error: error instanceof Error
+                            ? error.message
+                            : "Unknown transfer error"
+                    });
+                }
+            }
+        );
+    }
+
+    private async saveFileWithoutOverwrite(
+            originalName: string,
+            data: Buffer
+        ): Promise<string> {
+
+            const safeName = originalName.trim();
+
+            // РќРµ РёСЃРїСЂР°РІР»СЏРµРј РїРѕС‚РµРЅС†РёР°Р»СЊРЅРѕ РѕРїР°СЃРЅС‹Рµ РїСѓС‚Рё Р°РІС‚РѕРјР°С‚РёС‡РµСЃРєРё,
+            // Р° РѕС‚РєР»РѕРЅСЏРµРј РёС….
+            if (
+                !safeName ||
+                safeName !== originalName ||
+                safeName === "." ||
+                safeName === ".." ||
+                safeName.includes("/") ||
+                safeName.includes("\\") ||
+                safeName.includes("\0") ||
+                /[\u0000-\u001f]/.test(safeName)
+            ) {
+                throw new Error("Invalid file name");
+            }
+
+            const extension = path.extname(safeName);
+
+            const baseName = extension
+                ? safeName.slice(0, -extension.length)
+                : safeName;
+
+            // wx РіР°СЂР°РЅС‚РёСЂСѓРµС‚, С‡С‚Рѕ СЃСѓС‰РµСЃС‚РІСѓСЋС‰РёР№ С„Р°Р№Р» РЅРµ Р±СѓРґРµС‚ РїРµСЂРµР·Р°РїРёСЃР°РЅ.
+            for (let index = 0; index < 10000; index++) {
+
+                const candidate = index === 0
+                    ? safeName
+                    : `${baseName} (${index})${extension}`;
+
+                const destination = path.join(
+                    this.storageDir,
+                    candidate
+                );
+
+                try {
+
+                    await writeFile(destination, data, {
+                        flag: "wx"
+                    });
+
+                    return candidate;
+
+                } catch (error) {
+
+                    const code =
+                        (error as NodeJS.ErrnoException).code;
+
+                    if (code !== "EEXIST") {
+                        throw error;
+                    }
+                }
+            }
+
+            throw new Error(
+                "Unable to find an available file name"
+            );
+        }
+
+    public async start(): Promise<void> {
+
+        // РЎРѕР·РґР°С‘Рј РёРЅРґРёРІРёРґСѓР°Р»СЊРЅСѓСЋ РїР°РїРєСѓ СЃРµСЂРІРµСЂР°
+        await mkdir(this.storageDir, {
+            recursive: true
+        });
+
+        await new Promise<void>((resolve, reject) => {
+
+            const server = this.app.listen(
+                this.config.port,
+                "127.0.0.1",
+                () => {
+
+                    this.httpServer = server;
+
+                    console.log(
+                        `[SERVER] ${this.config.id} started on port ${this.config.port}`
+                    );
+
+                    resolve();
+                }
+            );
+
+            server.once("error", reject);
+        });
+    }
+
+    public stop(): Promise<void> {
+        return new Promise((resolve, reject) => {
+
+            if (!this.httpServer) {
+                resolve();
+                return;
+            }
+
+            this.httpServer.close((error) => {
+
+                if (error) {
+                    reject(error);
+                    return;
+                }
+
+                console.log(
+                    `[SERVER] ${this.config.id} stopped`
+                );
+
+                this.httpServer = undefined;
+
+                resolve();
+            });
+        });
+    }
+}
+
+
+==================================================
+ФАЙЛ: C:\Users\Я\Desktop\Server_Defence\data-protection\src\transfer\FileInventoryManager.ts
+==================================================
+import { createReadStream } from "node:fs";
+import { readdir, lstat } from "node:fs/promises";
+import path from "node:path";
+import { createHash } from "node:crypto";
+
+import type { ServerNode } from "../server/ServerNode";
+
+export interface InventoryFile {
+    name: string;
+    size: number;
+    sha256: string;
+    modifiedAt: string;
+}
+
+export interface ServerFileInventory {
+    serverId: string;
+    fileCount: number;
+    totalBytes: number;
+    files: InventoryFile[];
+}
+
+export interface InventoryFailure {
+    serverId: string;
+    reason: string;
+}
+
+export interface FileInventorySnapshot {
+    generatedAt: string;
+
+    // РљРѕР»РёС‡РµСЃС‚РІРѕ СЃРµСЂРІРµСЂРѕРІ, РєРѕС‚РѕСЂС‹Рµ РїРµСЂРµРґР°Р»Рё РЅР° РїСЂРѕРІРµСЂРєСѓ.
+    totalServers: number;
+
+    // РљРѕР»РёС‡РµСЃС‚РІРѕ С„Р°Р№Р»РѕРІ С‚РѕР»СЊРєРѕ РІ СѓСЃРїРµС€РЅРѕ РїСЂРѕРІРµСЂРµРЅРЅС‹С… С…СЂР°РЅРёР»РёС‰Р°С….
+    totalFiles: number;
+    totalBytes: number;
+
+    // false РѕР·РЅР°С‡Р°РµС‚, С‡С‚Рѕ С…РѕС‚СЏ Р±С‹ РѕРґРЅРѕ С…СЂР°РЅРёР»РёС‰Рµ РЅРµ СѓРґР°Р»РѕСЃСЊ РїСЂРѕРІРµСЂРёС‚СЊ РїРѕР»РЅРѕСЃС‚СЊСЋ.
+    complete: boolean;
+
+    // Р—РґРµСЃСЊ РЅР°С…РѕРґСЏС‚СЃСЏ С‚РѕР»СЊРєРѕ РїРѕР»РЅРѕСЃС‚СЊСЋ РїСЂРѕРІРµСЂРµРЅРЅС‹Рµ СЃРµСЂРІРµСЂС‹.
+    servers: ServerFileInventory[];
+
+    // Р—РґРµСЃСЊ РїРµСЂРµС‡РёСЃР»РµРЅС‹ СЃРµСЂРІРµСЂС‹, РєРѕС‚РѕСЂС‹Рµ РЅРµ СѓРґР°Р»РѕСЃСЊ РїСЂРѕРІРµСЂРёС‚СЊ.
+    unavailableServers: InventoryFailure[];
+}
+
+export class FileInventoryManager {
+
+    public async collect(
+        servers: ServerNode[]
+    ): Promise<FileInventorySnapshot> {
+
+        const serverInventories: ServerFileInventory[] = [];
+        const unavailableServers: InventoryFailure[] = [];
+
+        for (const server of servers) {
+
+            try {
+                const entries = await readdir(
+                    server.storageDirectory,
+                    { withFileTypes: true }
+                );
+
+                const files: InventoryFile[] = [];
+
+                const regularFiles = entries
+                    .filter(entry => entry.isFile())
+                    .sort((a, b) => a.name.localeCompare(b.name));
+
+                for (const entry of regularFiles) {
+
+                    const filePath = path.join(
+                        server.storageDirectory,
+                        entry.name
+                    );
+
+                    const initialStats = await lstat(filePath);
+
+                    if (
+                        !initialStats.isFile() ||
+                        initialStats.isSymbolicLink()
+                    ) {
+                        throw new Error(
+                            `File is no longer a regular file: ${entry.name}`
+                        );
+                    }
+
+                    const sha256 = await this.calculateHash(
+                        filePath
+                    );
+
+                    const currentStats = await lstat(filePath);
+
+                    // РџСЂРѕРІРµСЂСЏРµРј, С‡С‚Рѕ С„Р°Р№Р» РЅРµ Р±С‹Р» Р·Р°РјРµРЅС‘РЅ РёР»Рё РёР·РјРµРЅС‘РЅ
+                    // РІРѕ РІСЂРµРјСЏ РІС‹С‡РёСЃР»РµРЅРёСЏ РєРѕРЅС‚СЂРѕР»СЊРЅРѕР№ СЃСѓРјРјС‹.
+                    const fileChanged =
+                        initialStats.dev !== currentStats.dev ||
+                        initialStats.ino !== currentStats.ino ||
+                        initialStats.size !== currentStats.size ||
+                        initialStats.mtimeMs !== currentStats.mtimeMs ||
+                        initialStats.ctimeMs !== currentStats.ctimeMs;
+
+                    if (
+                        fileChanged ||
+                        !currentStats.isFile() ||
+                        currentStats.isSymbolicLink()
+                    ) {
+                        throw new Error(
+                            `File changed during inventory: ${entry.name}`
+                        );
+                    }
+
+                    files.push({
+                        name: entry.name,
+                        size: currentStats.size,
+                        sha256,
+                        modifiedAt: currentStats.mtime.toISOString()
+                    });
+                }
+
+                const totalBytes = files.reduce(
+                    (sum, file) => sum + file.size,
+                    0
+                );
+
+                // Р”РѕР±Р°РІР»СЏРµРј СЃРµСЂРІРµСЂ С‚РѕР»СЊРєРѕ РїРѕСЃР»Рµ РїРѕР»РЅРѕР№ РїСЂРѕРІРµСЂРєРё
+                // РІСЃРµС… РµРіРѕ РѕР±С‹С‡РЅС‹С… С„Р°Р№Р»РѕРІ.
+                serverInventories.push({
+                    serverId: server.id,
+                    fileCount: files.length,
+                    totalBytes,
+                    files
+                });
+
+                console.log(
+                    `[INVENTORY] ${server.id}: ` +
+                    `${files.length} files, ${totalBytes} bytes`
+                );
+
+            } catch (error) {
+
+                const reason = error instanceof Error
+                    ? error.message
+                    : "Unknown inventory error";
+
+                unavailableServers.push({
+                    serverId: server.id,
+                    reason
+                });
+
+                console.warn(
+                    `[INVENTORY] ${server.id} unavailable: ${reason}`
+                );
+            }
+        }
+
+        const totalFiles = serverInventories.reduce(
+            (sum, server) => sum + server.fileCount,
+            0
+        );
+
+        const totalBytes = serverInventories.reduce(
+            (sum, server) => sum + server.totalBytes,
+            0
+        );
+
+        const complete = unavailableServers.length === 0;
+
+        console.log(
+            `[INVENTORY] Completed: ` +
+            `${serverInventories.length}/${servers.length} servers, ` +
+            `${unavailableServers.length} unavailable`
+        );
+
+        return {
+            generatedAt: new Date().toISOString(),
+
+            totalServers: servers.length,
+            totalFiles,
+            totalBytes,
+
+            complete,
+
+            servers: serverInventories,
+            unavailableServers
+        };
+    }
+
+    // РџРѕС‚РѕРєРѕРІРѕРµ РІС‹С‡РёСЃР»РµРЅРёРµ SHA-256.
+    // Р¤Р°Р№Р» РЅРµ Р·Р°РіСЂСѓР¶Р°РµС‚СЃСЏ С†РµР»РёРєРѕРј РІ РѕРїРµСЂР°С‚РёРІРЅСѓСЋ РїР°РјСЏС‚СЊ.
+    private async calculateHash(
+        filePath: string
+    ): Promise<string> {
+
+        const hash = createHash("sha256");
+        const stream = createReadStream(filePath);
+
+        for await (const chunk of stream) {
+            hash.update(chunk);
+        }
+
+        return hash.digest("hex");
+    }
+}
+
+
+==================================================
+ФАЙЛ: C:\Users\Я\Desktop\Server_Defence\data-protection\src\transfer\TransferExecutionEngine.ts
+==================================================
+
+import {
+    appendFile,
+    mkdir,
+    readFile
+} from "node:fs/promises";
+
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+
+import type { ServerNode } from "../server/ServerNode";
+
+import type { DefenseController } from "../security/DefenseController";
+import type { DefenseExecution } from "../security/DefenseOrchestrator";
+
+import {
+    FileInventoryManager,
+    type FileInventorySnapshot
+} from "./FileInventoryManager";
+
+import {
+    TransferPlanner,
+    type TransferPlan,
+    type ArchiveCandidate
+} from "./TransferPlanner";
+
+import {
+    TransferManager,
+    type TransferFileReceipt
+} from "./TransferManager";
+
+export interface ExecutedTransferFile {
+    receipt: TransferFileReceipt;
+
+    expectedDestinationName: string;
+
+    verified: boolean;
+
+    transferredAt: string;
+}
+
+export interface TransferStageExecution {
+    order: number;
+
+    sourceServerId: string;
+    destinationServerId: string;
+
+    startedAt: string;
+    completedAt?: string;
+
+    status: "running" | "completed" | "failed";
+
+    expectedFileCount: number;
+
+    files: ExecutedTransferFile[];
+
+    error?: string;
+}
+
+export interface TransferExecutionRecord {
+    id: string;
+
+    incidentId: string;
+    simulationId: string;
+    transferPlanId: string;
+
+    mode: "copy";
+
+    startedAt: string;
+    completedAt?: string;
+
+    status:
+        | "running"
+        | "completed"
+        | "failed"
+        | "interrupted";
+
+    totalTransferredFiles: number;
+    totalTransferredBytes: number;
+
+    stages: TransferStageExecution[];
+
+    finalInventory?: FileInventorySnapshot;
+
+    archiveCandidates?: ArchiveCandidate[];
+
+    error?: string;
+}
+
+interface TransferExecutionLogEntry {
+    type: "execution_snapshot";
+    execution: TransferExecutionRecord;
+}
+
+export type TransferExecutionResult =
+    | {
+        status: "completed";
+        execution: TransferExecutionRecord;
+    }
+    | {
+        status: "failed";
+        execution: TransferExecutionRecord;
+    }
+    | {
+        status: "blocked";
+        reason: string;
+    }
+    | {
+        status: "not_found";
+    }
+    | {
+        status: "not_confirmed";
+        incidentStatus: string;
+    }
+    | {
+        status: "simulation_not_found";
+    }
+    | {
+        status: "already_executed";
+        execution: TransferExecutionRecord;
+    }
+    | {
+        status: "already_running";
+    };
+
+export class TransferExecutionEngine {
+
+    private readonly inventoryManager =
+        new FileInventoryManager();
+
+    private readonly transferPlanner =
+        new TransferPlanner();
+
+    private readonly executions =
+        new Map<string, TransferExecutionRecord>();
+
+    private readonly runningIncidents =
+        new Set<string>();
+
+    private initialized = false;
+
+    constructor(
+        private readonly defenseController: DefenseController,
+
+        private readonly servers: ServerNode[],
+
+        private readonly transferManager: TransferManager,
+
+        private readonly getPreparedExecution: (
+            incidentId: string,
+            simulationId: string
+        ) => DefenseExecution | undefined,
+
+        private readonly logPath: string
+    ) {}
+
+    // Р’РѕСЃСЃС‚Р°РЅРѕРІР»РµРЅРёРµ Р¶СѓСЂРЅР°Р»Р° РїРµСЂРµРґР°С‡
+    public async initialize(): Promise<void> {
+
+        if (this.initialized) {
+            return;
+        }
+
+        await mkdir(path.dirname(this.logPath), {
+            recursive: true
+        });
+
+        let content: string;
+
+        try {
+            content = await readFile(
+                this.logPath,
+                "utf8"
+            );
+
+        } catch (error) {
+
+            const code =
+                (error as NodeJS.ErrnoException).code;
+
+            if (code !== "ENOENT") {
+                throw error;
+            }
+
+            this.initialized = true;
+
+            console.log(
+                "[TRANSFER-ENGINE] Restored 0 executions."
+            );
+
+            return;
+        }
+
+        const latestExecutions =
+            new Map<string, TransferExecutionRecord>();
+
+        for (const line of content.split(/\r?\n/)) {
+
+            if (!line.trim()) {
+                continue;
+            }
+
+            try {
+                const entry = JSON.parse(
+                    line
+                ) as TransferExecutionLogEntry;
+
+                if (
+                    entry.type === "execution_snapshot" &&
+                    entry.execution?.id
+                ) {
+                    latestExecutions.set(
+                        entry.execution.id,
+                        entry.execution
+                    );
+                }
+
+            } catch {
+                console.warn(
+                    "[TRANSFER-ENGINE] Skipping invalid journal entry."
+                );
+            }
+        }
+
+        for (const execution of latestExecutions.values()) {
+            this.executions.set(
+                execution.id,
+                execution
+            );
+        }
+
+        this.initialized = true;
+
+        // Р•СЃР»Рё РїСЂРѕС†РµСЃСЃ Р·Р°РІРµСЂС€РёР»СЃСЏ РІРѕ РІСЂРµРјСЏ РїРµСЂРµРґР°С‡Рё,
+        // РЅРµ СЂР°Р·СЂРµС€Р°РµРј Р°РІС‚РѕРјР°С‚РёС‡РµСЃРєРё Р·Р°РїСѓСЃРєР°С‚СЊ РµС‘ РїРѕРІС‚РѕСЂРЅРѕ.
+        for (const execution of this.executions.values()) {
+
+            if (execution.status === "running") {
+
+                execution.status = "interrupted";
+
+                execution.completedAt =
+                    new Date().toISOString();
+
+                execution.error =
+                    "Process stopped before transfer execution completed";
+
+                await this.persist(execution);
+            }
+        }
+
+        console.log(
+            `[TRANSFER-ENGINE] Restored ${this.executions.size} executions.`
+        );
+    }
+
+    // РџРѕР»СѓС‡РµРЅРёРµ РёСЃС‚РѕСЂРёРё РїРµСЂРµРґР°С‡
+    public getExecutions(): TransferExecutionRecord[] {
+
+        this.ensureInitialized();
+
+        return Array.from(
+            this.executions.values()
+        ).sort(
+            (a, b) =>
+                Date.parse(b.startedAt) -
+                Date.parse(a.startedAt)
+        );
+    }
+
+    // Р РµР°Р»СЊРЅРѕРµ РёСЃРїРѕР»РЅРµРЅРёРµ РїРѕРґРіРѕС‚РѕРІР»РµРЅРЅРѕРіРѕ РїР»Р°РЅР°
+    public async execute(
+        incidentId: string,
+        simulationId: string
+    ): Promise<TransferExecutionResult> {
+
+        this.ensureInitialized();
+
+        const incident = this.defenseController
+            .getIncidents()
+            .find(item => item.id === incidentId);
+
+        if (!incident) {
+            return {
+                status: "not_found"
+            };
+        }
+
+        if (incident.status !== "confirmed") {
+            return {
+                status: "not_confirmed",
+                incidentStatus: incident.status
+            };
+        }
+
+        const simulation = this.getPreparedExecution(
+            incidentId,
+            simulationId
+        );
+
+        if (!simulation) {
+            return {
+                status: "simulation_not_found"
+            };
+        }
+
+        const plan = simulation.transferPlan;
+
+        const initialInventory = simulation.inventory;
+
+        if (
+            !plan ||
+            !initialInventory ||
+            plan.version !== 3 ||
+            !simulation.policy.approved
+        ) {
+            return {
+                status: "blocked",
+                reason: "Invalid or outdated transfer plan"
+            };
+        }
+
+        if (plan.archiveRequired) {
+            return {
+                status: "blocked",
+                reason: "All servers are compromised. Archive phase is required, but not implemented yet."
+            };
+        }
+
+        // РћРґРЅР° РѕРїРµСЂР°С†РёСЏ РЅР° РѕРґРёРЅ РёРЅС†РёРґРµРЅС‚.
+        // РќРµ РґРѕРїСѓСЃРєР°РµРј РїРѕРІС‚РѕСЂРЅРѕР№ РїРµСЂРµРґР°С‡Рё РїРѕСЃР»Рµ СЃР±РѕСЏ
+        // Р±РµР· РѕС‚РґРµР»СЊРЅРѕР№ РїСЂРѕС†РµРґСѓСЂС‹ РІРѕСЃСЃС‚Р°РЅРѕРІР»РµРЅРёСЏ.
+        const previousExecution = Array.from(
+            this.executions.values()
+        ).find(
+            execution =>
+                execution.incidentId === incidentId
+        );
+
+        if (previousExecution) {
+            return {
+                status: "already_executed",
+                execution: previousExecution
+            };
+        }
+
+        if (this.runningIncidents.has(incidentId)) {
+            return {
+                status: "already_running"
+            };
+        }
+
+        this.runningIncidents.add(incidentId);
+
+        let execution: TransferExecutionRecord | undefined;
+
+        try {
+
+            // 1. РџРѕРІС‚РѕСЂРЅРѕ РїСЂРѕРІРµСЂСЏРµРј СЃРѕСЃС‚РѕСЏРЅРёРµ РёРЅС„СЂР°СЃС‚СЂСѓРєС‚СѓСЂС‹
+            const infrastructureProblem =
+                this.validateInfrastructure();
+
+            if (infrastructureProblem) {
+                return {
+                    status: "blocked",
+                    reason: infrastructureProblem
+                };
+            }
+
+            // 2. РџРѕРІС‚РѕСЂРЅРѕ СЃРѕР±РёСЂР°РµРј РёРЅРІРµРЅС‚Р°СЂРёР·Р°С†РёСЋ
+            const currentInventory =
+                await this.inventoryManager.collect(
+                    this.servers
+                );
+
+            // РџСЂРѕРІРµСЂСЏРµРј, С‡С‚Рѕ С„Р°Р№Р»С‹ РЅРµ РёР·РјРµРЅРёР»РёСЃСЊ
+            // РїРѕСЃР»Рµ СЃРѕР·РґР°РЅРёСЏ РїР»Р°РЅР°
+            if (
+                !this.sameInventory(
+                    initialInventory,
+                    currentInventory
+                )
+            ) {
+                return {
+                    status: "blocked",
+                    reason: "Inventory changed after simulation"
+                };
+            }
+
+            // 3. РџРµСЂРµСЃС‡РёС‚С‹РІР°РµРј РїР»Р°РЅ Рё СЃСЂР°РІРЅРёРІР°РµРј РµРіРѕ
+            // СЃ СЃРѕС…СЂР°РЅС‘РЅРЅС‹Рј РїР»Р°РЅРѕРј СЃРёРјСѓР»СЏС†РёРё
+            const refreshedPlan =
+                this.transferPlanner.createPlan(
+                    incidentId,
+                    currentInventory,
+                    this.servers,
+                    this.defenseController.getCompromisedServerIds(),
+                    this.servers.map(server => ({
+                        serverId: server.id,
+                        online: server.isRunning(),
+                        storageAccessible: true,
+                        compromised:
+                            this.defenseController
+                                .getCompromisedServerIds()
+                                .includes(server.id)
+                    }))
+                );
+
+            if (
+                !this.samePlan(plan, refreshedPlan)
+            ) {
+                return {
+                    status: "blocked",
+                    reason: "Transfer plan no longer matches infrastructure"
+                };
+            }
+
+            // 4. Р РµРіРёСЃС‚СЂРёСЂСѓРµРј СЂРµР°Р»СЊРЅРѕРµ РёСЃРїРѕР»РЅРµРЅРёРµ
+            execution = {
+                id: randomUUID(),
+
+                incidentId,
+                simulationId,
+                transferPlanId: plan.id,
+
+                mode: "copy",
+
+                startedAt: new Date().toISOString(),
+
+                status: "running",
+
+                totalTransferredFiles: 0,
+                totalTransferredBytes: 0,
+
+                stages: []
+            };
+
+            await this.persist(execution);
+
+            console.log(
+                `[TRANSFER-ENGINE] Started execution ${execution.id}`
+            );
+
+            // 5. РџРѕСЃР»РµРґРѕРІР°С‚РµР»СЊРЅРѕ РёСЃРїРѕР»РЅСЏРµРј РІСЃРµ СЌС‚Р°РїС‹
+            for (const plannedStage of plan.stages) {
+
+                const source = this.servers.find(
+                    server =>
+                        server.id === plannedStage.sourceServerId
+                );
+
+                const destination = this.servers.find(
+                    server =>
+                        server.id === plannedStage.destinationServerId
+                );
+
+                if (!source || !destination) {
+                    throw new Error(
+                        `Server missing for stage ${plannedStage.order}`
+                    );
+                }
+
+                // РџРѕР»СѓС‡Р°С‚РµР»СЊ РґРѕР»Р¶РµРЅ Р±С‹С‚СЊ РІ СЃРїРёСЃРєРµ Р±РµР·РѕРїР°СЃРЅС‹С… СЃРµСЂРІРµСЂРѕРІ.
+                if (!plan.eligibleServerIds.includes(destination.id)) {
+                    throw new Error(
+                        `Destination is not eligible: ${destination.id}`
+                    );
+                }
+
+                // РџРѕРІС‚РѕСЂРЅРѕ РїСЂРѕРІРµСЂСЏРµРј РёСЃС‚РѕСЂРёСЋ РєРѕРјРїСЂРѕРјРµС‚Р°С†РёРё.
+                const compromisedNow =
+                    this.defenseController.getCompromisedServerIds();
+
+                // РџСЂРѕРІРµСЂСЏРµРј, РЅРµ РїРѕСЏРІРёР»РёСЃСЊ Р»Рё РЅРѕРІС‹Рµ СЃРєРѕРјРїСЂРѕРјРµС‚РёСЂРѕРІР°РЅРЅС‹Рµ СѓР·Р»С‹.
+                const newlyCompromised = compromisedNow.filter(
+                    serverId =>
+                        !plan.compromisedServerIds.includes(serverId)
+                );
+
+                if (newlyCompromised.length > 0) {
+                    throw new Error(
+                        "Infrastructure changed during execution. " +
+                        "Newly compromised servers: " +
+                        newlyCompromised.join(", ")
+                    );
+                }
+
+                // РЎРєРѕРјРїСЂРѕРјРµС‚РёСЂРѕРІР°РЅРЅС‹Р№ СЃРµСЂРІРµСЂ РЅРµ РјРѕР¶РµС‚ Р±С‹С‚СЊ РїРѕР»СѓС‡Р°С‚РµР»РµРј.
+                if (compromisedNow.includes(destination.id)) {
+                    throw new Error(
+                        `Destination became compromised: ${destination.id}`
+                    );
+                }
+
+                // РСЃС‚РѕС‡РЅРёРє РґРѕР»Р¶РµРЅ Р±С‹С‚СЊ Р»РёР±Рѕ СѓР·Р»РѕРј СЌРІР°РєСѓР°С†РёРё,
+                // Р»РёР±Рѕ СЂР°Р·СЂРµС€С‘РЅРЅС‹Рј Р±РµР·РѕРїР°СЃРЅС‹Рј СЃРµСЂРІРµСЂРѕРј.
+                if (
+                    !plan.compromisedServerIds.includes(source.id) &&
+                    !plan.eligibleServerIds.includes(source.id)
+                ) {
+                    throw new Error(
+                        `Source is not allowed by transfer plan: ${source.id}`
+                    );
+                }
+
+                if (!source.isRunning()) {
+                    throw new Error(
+                        `Source server is offline: ${source.id}`
+                    );
+                }
+
+                if (!destination.isRunning()) {
+                    throw new Error(
+                        `Destination server is offline: ${destination.id}`
+                    );
+                }
+
+                // РџРѕРІС‚РѕСЂРЅРѕ РїСЂРѕРІРµСЂСЏРµРј РёСЃС‚РѕС‡РЅРёРє РїРµСЂРµРґ РїРµСЂРµРґР°С‡РµР№.
+                // Р”Р»СЏ РІС‚РѕСЂРѕРіРѕ СЌС‚Р°РїР° Р·РґРµСЃСЊ СѓР¶Рµ Р±СѓРґСѓС‚
+                // РїСЂРёСЃСѓС‚СЃС‚РІРѕРІР°С‚СЊ С„Р°Р№Р»С‹, РїРѕР»СѓС‡РµРЅРЅС‹Рµ РЅР° РїРµСЂРІРѕРј.
+                const sourceInventory =
+                    await this.inventoryManager.collect([source]);
+
+                const sourceFiles =
+                    sourceInventory.servers[0].files;
+
+                if (
+                    !this.matchesStageSource(
+                        plannedStage,
+                        sourceFiles
+                    )
+                ) {
+                    throw new Error(
+                        `Source inventory changed before stage ${plannedStage.order}`
+                    );
+                }
+
+                const stageExecution: TransferStageExecution = {
+                    order: plannedStage.order,
+
+                    sourceServerId: source.id,
+                    destinationServerId: destination.id,
+
+                    startedAt: new Date().toISOString(),
+
+                    status: "running",
+
+                    expectedFileCount:
+                        plannedStage.fileCount,
+
+                    files: []
+                };
+
+                execution.stages.push(
+                    stageExecution
+                );
+
+                await this.persist(execution);
+
+                console.log(
+                    `\n[TRANSFER-ENGINE] Stage ${plannedStage.order}: ` +
+                    `${source.id} -> ${destination.id}`
+                );
+
+                // РџРµСЂРµРґР°С‘Рј РєР°Р¶РґС‹Р№ С„Р°Р№Р» РѕС‚РґРµР»СЊРЅРѕ
+                for (const plannedFile of plannedStage.files) {
+
+                    const receipt =
+                        await this.transferManager.transferFileTo(
+                            source,
+                            destination,
+                            plannedFile.fileName
+                        );
+
+                    // РџСЂРѕРІРµСЂСЏРµРј, С‡С‚Рѕ С„Р°РєС‚РёС‡РµСЃРєР°СЏ РїРµСЂРµРґР°С‡Р° СЃРѕРѕС‚РІРµС‚СЃС‚РІСѓРµС‚ РїР»Р°РЅСѓ.
+                    if (
+                        receipt.sourceServerId !== source.id ||
+                        receipt.destinationServerId !== destination.id ||
+                        receipt.sourceFileName !== plannedFile.fileName ||
+                        receipt.bytes !== plannedFile.size ||
+                        receipt.sha256 !== plannedFile.sha256
+                    ) {
+                        throw new Error(
+                            `Transfer receipt does not match planned file: ${plannedFile.fileName}`
+                        );
+                    }
+
+                    const executedFile: ExecutedTransferFile = {
+                        receipt,
+
+                        expectedDestinationName:
+                            plannedFile.expectedDestinationName,
+
+                        verified: false,
+
+                        transferredAt:
+                            new Date().toISOString()
+                    };
+
+                    stageExecution.files.push(
+                        executedFile
+                    );
+
+                    execution.totalTransferredFiles++;
+
+                    execution.totalTransferredBytes +=
+                        receipt.bytes;
+
+                    // РЎРѕС…СЂР°РЅСЏРµРј РїРѕР»СѓС‡РµРЅРЅРѕРµ РїРѕРґС‚РІРµСЂР¶РґРµРЅРёРµ СЃСЂР°Р·Сѓ
+                    await this.persist(execution);
+
+                    // РџСЂРѕРІРµСЂСЏРµРј, С‡С‚Рѕ РїСЂРёРЅРёРјР°СЋС‰Р°СЏ СЃС‚РѕСЂРѕРЅР°
+                    // РёСЃРїРѕР»СЊР·РѕРІР°Р»Р° РѕР¶РёРґР°РµРјРѕРµ СѓРЅРёРєР°Р»СЊРЅРѕРµ РёРјСЏ
+                    if (
+                        receipt.destinationFileName !==
+                        plannedFile.expectedDestinationName
+                    ) {
+                        throw new Error(
+                            `Unexpected destination name for ${plannedFile.fileName}. ` +
+                            `Expected ${plannedFile.expectedDestinationName}, ` +
+                            `received ${receipt.destinationFileName}`
+                        );
+                    }
+                }
+
+                // 6. РџСЂРѕРІРµСЂСЏРµРј С„Р°РєС‚РёС‡РµСЃРєРѕРµ СЃРѕРґРµСЂР¶РёРјРѕРµ
+                // С…СЂР°РЅРёР»РёС‰Р° РїРѕР»СѓС‡Р°С‚РµР»СЏ
+                const destinationInventory =
+                    await this.inventoryManager.collect(
+                        [destination]
+                    );
+
+                const receivedFiles =
+                    destinationInventory.servers[0].files;
+
+                for (const executedFile of stageExecution.files) {
+
+                    const receipt = executedFile.receipt;
+
+                    const receivedFile = receivedFiles.find(
+                        file =>
+                            file.name ===
+                            receipt.destinationFileName
+                    );
+
+                    if (
+                        !receivedFile ||
+                        receivedFile.size !== receipt.bytes ||
+                        receivedFile.sha256 !== receipt.sha256
+                    ) {
+                        throw new Error(
+                            `Destination verification failed: ${receipt.destinationFileName}`
+                        );
+                    }
+
+                    executedFile.verified = true;
+                }
+
+                stageExecution.status = "completed";
+
+                stageExecution.completedAt =
+                    new Date().toISOString();
+
+                await this.persist(execution);
+
+                console.log(
+                    `[TRANSFER-ENGINE] Stage ${plannedStage.order} completed.`
+                );
+            }
+
+            // 7. РЎРѕР±РёСЂР°РµРј РёС‚РѕРіРѕРІСѓСЋ РёРЅРІРµРЅС‚Р°СЂРёР·Р°С†РёСЋ
+            const finalInventory =
+                await this.inventoryManager.collect(
+                    this.servers
+                );
+
+            execution.finalInventory = finalInventory;
+
+            execution.archiveCandidates = plan.archiveCandidates;
+
+            execution.status = "completed";
+
+            execution.completedAt =
+                new Date().toISOString();
+
+            await this.persist(execution);
+
+            console.log(
+                `[TRANSFER-ENGINE] Execution ${execution.id} completed.`
+            );
+
+            return {
+                status: "completed",
+                execution
+            };
+
+        } catch (error) {
+
+            const message = error instanceof Error
+                ? error.message
+                : "Unknown transfer execution error";
+
+            console.error(
+                "[TRANSFER-ENGINE] Execution failed:",
+                message
+            );
+
+            if (!execution) {
+                return {
+                    status: "blocked",
+                    reason: message
+                };
+            }
+
+            const activeStage = execution.stages.find(
+                stage => stage.status === "running"
+            );
+
+            if (activeStage) {
+                activeStage.status = "failed";
+                activeStage.error = message;
+                activeStage.completedAt =
+                    new Date().toISOString();
+            }
+
+            execution.status = "failed";
+            execution.error = message;
+            execution.completedAt = new Date().toISOString();
+
+            try {
+                await this.persist(execution);
+            } catch (logError) {
+                console.error(
+                    "[TRANSFER-ENGINE] Failed to save execution error:",
+                    logError
+                );
+            }
+
+            return {
+                status: "failed",
+                execution
+            };
+
+        } finally {
+            this.runningIncidents.delete(incidentId);
+        }
+    }
+
+    // РџСЂРѕРІРµСЂСЏРµРј РєРѕРЅС„РёРіСѓСЂР°С†РёСЋ Рё РґРІСѓСЃС‚РѕСЂРѕРЅРЅСЋСЋ С‚РѕРїРѕР»РѕРіРёСЋ.
+    // Р”РѕСЃС‚СѓРїРЅРѕСЃС‚СЊ РѕС‚РґРµР»СЊРЅС‹С… СЃРµСЂРІРµСЂРѕРІ Р·РґРµСЃСЊ РЅРµ РїСЂРѕРІРµСЂСЏРµРј:
+    // РёСЃРєР»СЋС‡С‘РЅРЅС‹Рµ СѓР·Р»С‹ РјРѕР¶РµС‚ РѕР±С…РѕРґРёС‚СЊ TransferPlanner.
+    private validateInfrastructure(): string | null {
+
+        if (this.servers.length < 3) {
+            return "At least three servers are required";
+        }
+
+        const serverIds = this.servers.map(server => server.id);
+
+        if (new Set(serverIds).size !== serverIds.length) {
+            return "Duplicate server IDs in infrastructure";
+        }
+
+        for (let i = 0; i < this.servers.length; i++) {
+
+            const current = this.servers[i];
+
+            const expectedPrevious =
+                this.servers[i - 1] ?? null;
+
+            const expectedNext =
+                this.servers[i + 1] ?? null;
+
+            const actualPrevious =
+                current.getPreviousServer();
+
+            const actualNext =
+                current.getNextServer();
+
+            if (
+                (actualPrevious?.id ?? null) !==
+                (expectedPrevious?.id ?? null)
+            ) {
+                return `Invalid previous connection at ${current.id}`;
+            }
+
+            if (
+                (actualNext?.id ?? null) !==
+                (expectedNext?.id ?? null)
+            ) {
+                return `Invalid next connection at ${current.id}`;
+            }
+        }
+
+        return null;
+    }
+
+    // РЎСЂР°РІРЅРµРЅРёРµ РїРµСЂРІРѕРЅР°С‡Р°Р»СЊРЅРѕРіРѕ СЃРЅРёРјРєР° СЃ С‚РµРєСѓС‰РёРј
+    private sameInventory(
+        expected: FileInventorySnapshot,
+        actual: FileInventorySnapshot
+    ): boolean {
+
+        const normalize = (
+            snapshot: FileInventorySnapshot
+        ) => snapshot.servers
+            .map(server => ({
+                serverId: server.serverId,
+
+                files: server.files
+                    .map(file => ({
+                        name: file.name,
+                        size: file.size,
+                        sha256: file.sha256
+                    }))
+                    .sort(
+                        (a, b) => a.name.localeCompare(b.name)
+                    )
+            }))
+            .sort(
+                (a, b) =>
+                    a.serverId.localeCompare(b.serverId)
+            );
+
+        return JSON.stringify(normalize(expected)) ===
+            JSON.stringify(normalize(actual));
+    }
+
+    // РџСЂРѕРІРµСЂСЏРµРј, С‡С‚Рѕ РёСЃС‚РѕС‡РЅРёРє СЌС‚Р°РїР° СЃРѕРґРµСЂР¶РёС‚
+    // РёРјРµРЅРЅРѕ РѕР¶РёРґР°РµРјС‹Р№ РЅР°Р±РѕСЂ С„Р°Р№Р»РѕРІ
+    // РџСЂРѕРІРµСЂСЏРµРј РЅР°Р»РёС‡РёРµ РІСЃРµС… С„Р°Р№Р»РѕРІ, РЅРµРѕР±С…РѕРґРёРјС‹С… С‚РµРєСѓС‰РµРјСѓ СЌС‚Р°РїСѓ.
+    // Р”РѕРїРѕР»РЅРёС‚РµР»СЊРЅС‹Рµ С„Р°Р№Р»С‹ РІ С…СЂР°РЅРёР»РёС‰Рµ РёСЃС‚РѕС‡РЅРёРєР° СЂР°Р·СЂРµС€РµРЅС‹.
+    private matchesStageSource(
+        stage: TransferPlan["stages"][number],
+        actualFiles: FileInventorySnapshot["servers"][number]["files"]
+    ): boolean {
+
+        return stage.files.every(expected => {
+
+            const actual = actualFiles.find(
+                file => file.name === expected.fileName
+            );
+
+            if (!actual) {
+                return false;
+            }
+
+            return (
+                actual.size === expected.size &&
+                actual.sha256 === expected.sha256
+            );
+        });
+    }
+
+        // РџСЂРѕРІРµСЂРєР° Р°РєС‚СѓР°Р»СЊРЅРѕСЃС‚Рё РїР»Р°РЅР°
+        // РџСЂРѕРІРµСЂСЏРµРј, С‡С‚Рѕ РїРµСЂРµСЃС‡РёС‚Р°РЅРЅС‹Р№ РїР»Р°РЅ СЃРѕРѕС‚РІРµС‚СЃС‚РІСѓРµС‚
+        // РїРµСЂРІРѕРЅР°С‡Р°Р»СЊРЅРѕ РїРѕРґРіРѕС‚РѕРІР»РµРЅРЅС‹Рј РјР°СЂС€СЂСѓС‚Р°Рј.
+        private samePlan(
+            expected: TransferPlan,
+            actual: TransferPlan
+        ): boolean {
+
+            const normalize = (plan: TransferPlan) => ({
+                version: plan.version,
+
+                compromisedServerIds:
+                    [...plan.compromisedServerIds].sort(),
+
+                eligibleServerIds:
+                    [...plan.eligibleServerIds].sort(),
+
+                archiveRequired: plan.archiveRequired,
+
+                totalTransferItems: plan.totalTransferItems,
+                totalTransferBytes: plan.totalTransferBytes,
+
+                stages: plan.stages.map(stage => ({
+                    order: stage.order,
+
+
+                    sourceServerId: stage.sourceServerId,
+                    destinationServerId: stage.destinationServerId,
+
+                    fileCount: stage.fileCount,
+                    totalBytes: stage.totalBytes,
+
+                    files: stage.files.map(file => ({
+                        fileName: file.fileName,
+                        expectedDestinationName:
+                            file.expectedDestinationName,
+
+                        size: file.size,
+                        sha256: file.sha256,
+
+                        sourceServerId: file.sourceServerId,
+                        destinationServerId: file.destinationServerId,
+
+
+                        operation: file.operation,
+
+                        destinationNameConflict:
+                            file.destinationNameConflict,
+
+                        conflictStrategy: file.conflictStrategy
+                    }))
+                }))
+            });
+
+    return JSON.stringify(normalize(expected)) ===
+        JSON.stringify(normalize(actual));
+}
+
+        // РЎРѕС…СЂР°РЅРµРЅРёРµ РїРѕР»РЅРѕРіРѕ СЃРЅРёРјРєР° СЃРѕСЃС‚РѕСЏРЅРёСЏ РѕРїРµСЂР°С†РёРё
+        private async persist(
+            execution: TransferExecutionRecord
+        ): Promise<void> {
+
+            await mkdir(path.dirname(this.logPath), {
+                recursive: true
+            });
+
+            const entry: TransferExecutionLogEntry = {
+                type: "execution_snapshot",
+                execution
+            };
+
+            await appendFile(
+                this.logPath,
+                JSON.stringify(entry) + "\n",
+                "utf8"
+            );
+
+            this.executions.set(
+                execution.id,
+                execution
+            );
+        }
+
+        private ensureInitialized(): void {
+
+            if (!this.initialized) {
+                throw new Error(
+                    "TransferExecutionEngine has not been initialized"
+                );
+            }
+        }
+    }
+
+
+
+==================================================
+ФАЙЛ: C:\Users\Я\Desktop\Server_Defence\data-protection\src\transfer\TransferManager.ts
+==================================================
+import { lstat, readFile } from "node:fs/promises";
+import path from "node:path";
+import { createHash } from "node:crypto";
+
+import type {
+    ServerNode,
+    ServerLink
+} from "../server/ServerNode";
+
+import { INTERNAL_API_TOKEN } from "../security/internalToken";
+
+const MAX_FILE_SIZE = 10 * 1024 * 1024;
+
+export interface TransferFileReceipt {
+    sourceServerId: string;
+    destinationServerId: string;
+
+    sourceFileName: string;
+    destinationFileName: string;
+
+    bytes: number;
+    sha256: string;
+}
+
+interface ReceivedFileResponse {
+    status: string;
+    serverId: string;
+    fileName: string;
+    bytes: number;
+    sha256: string;
+}
+
+export class TransferManager {
+
+    // РЎС‚Р°СЂС‹Р№ РјРµС‚РѕРґ РѕСЃС‚Р°РІР»РµРЅ РґР»СЏ СЃРѕРІРјРµСЃС‚РёРјРѕСЃС‚Рё.
+    public async transferFiles(
+        source: ServerNode,
+        requestedFileNames: string[]
+    ): Promise<void> {
+
+        await this.transferFilesWithResults(
+            source,
+            requestedFileNames
+        );
+    }
+
+    // РЎС‚Р°СЂР°СЏ РїРµСЂРµРґР°С‡Р° С„Р°Р№Р»РѕРІ СЃР»РµРґСѓСЋС‰РµРјСѓ СЃРµСЂРІРµСЂСѓ.
+    public async transferFilesWithResults(
+        source: ServerNode,
+        requestedFileNames: string[]
+    ): Promise<TransferFileReceipt[]> {
+
+        const nextServer = source.getNextServer();
+
+        if (!nextServer) {
+            throw new Error(
+                `${source.id} is the last server in the chain`
+            );
+        }
+
+        const receipts: TransferFileReceipt[] = [];
+
+        for (const fileName of requestedFileNames) {
+
+            const receipt = await this.sendFile(
+                source,
+                nextServer,
+                fileName
+            );
+
+            receipts.push(receipt);
+        }
+
+        return receipts;
+    }
+
+    // РЎС‚Р°СЂС‹Р№ РјРµС‚РѕРґ РѕРґРёРЅРѕС‡РЅРѕР№ РїРµСЂРµРґР°С‡Рё.
+    public async transferFile(
+        source: ServerNode,
+        fileName: string
+    ): Promise<TransferFileReceipt> {
+
+        const nextServer = source.getNextServer();
+
+        if (!nextServer) {
+            throw new Error(
+                `${source.id} is the last server in the chain`
+            );
+        }
+
+        return this.sendFile(
+            source,
+            nextServer,
+            fileName
+        );
+    }
+
+    // РќРћР’Р«Р™ РњР•РўРћР”:
+    // РїРµСЂРµРґР°С‘С‚ С„Р°Р№Р» РЅР°РїСЂСЏРјСѓСЋ РЅР° Р»СЋР±РѕР№ РІС‹Р±СЂР°РЅРЅС‹Р№ СЃРµСЂРІРµСЂ.
+    public async transferFileTo(
+        source: ServerNode,
+        destination: ServerNode,
+        fileName: string
+    ): Promise<TransferFileReceipt> {
+
+        if (source.id === destination.id) {
+            throw new Error(
+                "Source and destination cannot be the same server"
+            );
+        }
+
+        if (!source.isRunning()) {
+            throw new Error(
+                `Source server is offline: ${source.id}`
+            );
+        }
+
+        if (!destination.isRunning()) {
+            throw new Error(
+                `Destination server is offline: ${destination.id}`
+            );
+        }
+
+        const destinationLink: ServerLink = {
+            id: destination.id,
+            url: `http://127.0.0.1:${destination.port}`
+        };
+
+        console.log(
+            `\n[TRANSFER] Direct route: ${source.id} -> ${destination.id}`
+        );
+
+        return this.sendFile(
+            source,
+            destinationLink,
+            fileName
+        );
+    }
+
+    private async sendFile(
+        source: ServerNode,
+        destination: ServerLink,
+        fileName: string
+    ): Promise<TransferFileReceipt> {
+
+        this.validateFileName(fileName);
+
+        if (!source.isRunning()) {
+            throw new Error(
+                `Source server is offline: ${source.id}`
+            );
+        }
+
+        const sourceDirectory = path.resolve(
+            source.storageDirectory
+        );
+
+        const filePath = path.resolve(
+            sourceDirectory,
+            fileName
+        );
+
+        if (path.dirname(filePath) !== sourceDirectory) {
+            throw new Error(
+                "Invalid source file path"
+            );
+        }
+
+        const initialStats = await lstat(filePath);
+
+        if (
+            !initialStats.isFile() ||
+            initialStats.isSymbolicLink()
+        ) {
+            throw new Error(
+                `Source is not a regular file: ${fileName}`
+            );
+        }
+
+        if (initialStats.size > MAX_FILE_SIZE) {
+            throw new Error(
+                `File exceeds the 10 MB transfer limit: ${fileName}`
+            );
+        }
+
+        const fileData = await readFile(filePath);
+
+        const currentStats = await lstat(filePath);
+
+        const fileChanged =
+            initialStats.dev !== currentStats.dev ||
+            initialStats.ino !== currentStats.ino ||
+            initialStats.size !== currentStats.size ||
+            initialStats.mtimeMs !== currentStats.mtimeMs ||
+            initialStats.ctimeMs !== currentStats.ctimeMs;
+
+        if (
+            fileChanged ||
+            !currentStats.isFile() ||
+            currentStats.isSymbolicLink() ||
+            fileData.length !== currentStats.size
+        ) {
+            throw new Error(
+                `Source file changed during transfer: ${fileName}`
+            );
+        }
+
+        const checksum = createHash("sha256")
+            .update(fileData)
+            .digest("hex");
+
+        const response = await fetch(
+            `${destination.url}/internal/files`,
+            {
+                method: "POST",
+
+                headers: {
+                    "content-type": "application/octet-stream",
+
+                    "x-internal-token": INTERNAL_API_TOKEN,
+
+                    "x-source-server-id": source.id,
+
+                    "x-file-name": encodeURIComponent(fileName),
+
+                    "x-file-sha256": checksum
+                },
+
+                body: fileData
+            }
+        );
+
+        if (!response.ok) {
+
+            const errorText = await response.text();
+
+            throw new Error(
+                `Failed to transfer ${fileName} ` +
+                `from ${source.id} to ${destination.id}: ` +
+                `${response.status} ${errorText}`
+            );
+        }
+
+        let result: ReceivedFileResponse;
+
+        try {
+            result = await response.json() as ReceivedFileResponse;
+
+        } catch {
+            throw new Error(
+                `Invalid receiving server response for ${fileName}`
+            );
+        }
+
+        if (result.serverId !== destination.id) {
+            throw new Error(
+                `Unexpected receiving server for ${fileName}`
+            );
+        }
+
+        if (result.status !== "saved") {
+            throw new Error(
+                `Receiving server did not confirm file saving: ${fileName}`
+            );
+        }
+
+        if (result.sha256 !== checksum) {
+            throw new Error(
+                `Integrity verification failed: ${fileName}`
+            );
+        }
+
+        if (result.bytes !== fileData.length) {
+            throw new Error(
+                `File size verification failed: ${fileName}`
+            );
+        }
+
+        if (!result.fileName) {
+            throw new Error(
+                `Receiving server did not return a file name: ${fileName}`
+            );
+        }
+
+        console.log(
+            `[TRANSFER] ${source.id}/${fileName} -> ` +
+            `${destination.id}/${result.fileName}`
+        );
+
+        console.log(
+            `[HASH] SHA-256 verified: ${checksum}`
+        );
+
+        return {
+            sourceServerId: source.id,
+            destinationServerId: destination.id,
+
+            sourceFileName: fileName,
+            destinationFileName: result.fileName,
+
+            bytes: result.bytes,
+            sha256: result.sha256
+        };
+    }
+
+    private validateFileName(fileName: string): void {
+
+        if (
+            !fileName ||
+            !fileName.trim() ||
+            fileName !== fileName.trim() ||
+            fileName === "." ||
+            fileName === ".." ||
+            fileName.includes("/") ||
+            fileName.includes("\\") ||
+            fileName.includes("\0") ||
+            /[\u0000-\u001f]/.test(fileName)
+        ) {
+            throw new Error(
+                `Invalid file name: ${fileName}`
+            );
+        }
+    }
+}
+
+
+==================================================
+ФАЙЛ: C:\Users\Я\Desktop\Server_Defence\data-protection\src\transfer\TransferPlanner.ts
+==================================================
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+
+import type { ServerNode } from "../server/ServerNode";
+
+import type {
+    FileInventorySnapshot,
+    InventoryFile
+} from "./FileInventoryManager";
+
+export interface TransferNodeState {
+    serverId: string;
+    online: boolean;
+    storageAccessible: boolean;
+    compromised: boolean;
+}
+
+export interface PlannedTransferFile {
+    fileName: string;
+    expectedDestinationName: string;
+
+    size: number;
+    sha256: string;
+
+    sourceServerId: string;
+    destinationServerId: string;
+
+    operation: "copy";
+
+    destinationNameConflict: boolean;
+    conflictStrategy: "generate_unique_name";
+}
+
+export interface TransferStage {
+    order: number;
+
+    sourceServerId: string;
+    destinationServerId: string;
+
+    fileCount: number;
+    totalBytes: number;
+
+    files: PlannedTransferFile[];
+}
+
+export interface ArchiveCandidate {
+    file: InventoryFile;
+    serverId: string;
+}
+
+export interface TransferPlan {
+    // Р’РµСЂСЃРёСЏ 3 вЂ” РґРёРЅР°РјРёС‡РµСЃРєР°СЏ РјР°СЂС€СЂСѓС‚РёР·Р°С†РёСЏ.
+    // Р’РµСЂСЃРёСЏ 2 РѕСЃС‚Р°РІР»РµРЅР° РІ С‚РёРїРµ РґР»СЏ СЃРѕРІРјРµСЃС‚РёРјРѕСЃС‚Рё
+    // СЃ РµС‰С‘ РЅРµ РѕР±РЅРѕРІР»С‘РЅРЅС‹Рј РґРІРёР¶РєРѕРј РёСЃРїРѕР»РЅРµРЅРёСЏ.
+    version: 2 | 3;
+
+    id: string;
+    incidentId: string;
+    createdAt: string;
+
+    mode: "planning_only";
+    status: "prepared";
+
+    totalServers: number;
+    totalFiles: number;
+    totalTransferItems: number;
+    totalBytes: number;
+    totalTransferBytes: number;
+
+    compromisedServerIds: string[];
+    eligibleServerIds: string[];
+    unavailableServerIds: string[];
+
+    archiveRequired: boolean;
+
+    stages: TransferStage[];
+
+    archiveCandidates: ArchiveCandidate[];
+
+    // РЈСЃС‚Р°СЂРµРІС€РµРµ РїРѕР»Рµ РґР»СЏ СЃРѕРІРјРµСЃС‚РёРјРѕСЃС‚Рё СЃРѕ СЃС‚Р°СЂС‹Рј РґРІРёР¶РєРѕРј.
+    // РќРѕРІР°СЏ РјР°СЂС€СЂСѓС‚РёР·Р°С†РёСЏ РЅРµ РёСЃРїРѕР»СЊР·СѓРµС‚ РєРѕРЅРµС‡РЅС‹Р№ СЃРµСЂРІРµСЂ.
+    terminalServerId: string;
+
+    notes: string[];
+}
+
+interface DestinationState {
+    server: ServerNode;
+    files: InventoryFile[];
+    projectedBytes: number;
+}
+
+interface StageGroup {
+    sourceServerId: string;
+    destinationServerId: string;
+    files: PlannedTransferFile[];
+}
+
+interface AllocatedName {
+    name: string;
+    conflict: boolean;
+}
+
+export class TransferPlanner {
+
+    public createPlan(
+        incidentId: string,
+        inventory: FileInventorySnapshot,
+        servers: ServerNode[],
+        compromisedServerIds: string[],
+        nodeStates: TransferNodeState[]
+    ): TransferPlan {
+
+        if (!incidentId) {
+            throw new Error("Incident ID is required");
+        }
+
+        if (servers.length < 3) {
+            throw new Error(
+                "At least 3 servers are required"
+            );
+        }
+
+        const serverIds = servers.map(
+            server => server.id
+        );
+
+        const configuredIds = new Set(serverIds);
+
+        if (configuredIds.size !== servers.length) {
+            throw new Error(
+                "Duplicate server identifiers detected"
+            );
+        }
+
+        if (inventory.totalServers !== servers.length) {
+            throw new Error(
+                "Inventory does not match configured server count"
+            );
+        }
+
+        // РџСЂРѕРІРµСЂСЏРµРј СЃРїРёСЃРѕРє СЃРєРѕРјРїСЂРѕРјРµС‚РёСЂРѕРІР°РЅРЅС‹С… СЃРµСЂРІРµСЂРѕРІ.
+        const compromisedIds = Array.from(
+            new Set(compromisedServerIds)
+        );
+
+        if (compromisedIds.length === 0) {
+            throw new Error(
+                "No compromised servers specified"
+            );
+        }
+
+        for (const serverId of compromisedIds) {
+            if (!configuredIds.has(serverId)) {
+                throw new Error(
+                    `Unknown compromised server: ${serverId}`
+                );
+            }
+        }
+
+        // РЎРѕР·РґР°С‘Рј РёРЅРґРµРєСЃ РёСЃС…РѕРґРЅРѕРіРѕ РїРѕСЂСЏРґРєР° СЃРµСЂРІРµСЂРѕРІ.
+        // РћРЅ РёСЃРїРѕР»СЊР·СѓРµС‚СЃСЏ С‚РѕР»СЊРєРѕ РґР»СЏ СЃС‚Р°Р±РёР»СЊРЅРѕРіРѕ СЂР°Р·СЂРµС€РµРЅРёСЏ СЂР°РІРµРЅСЃС‚РІР°
+        // РїСЂРё РІС‹Р±РѕСЂРµ РїРѕР»СѓС‡Р°С‚РµР»СЏ, Р° РЅРµ РґР»СЏ РјР°СЂС€СЂСѓС‚РёР·Р°С†РёРё.
+        const serverOrder = new Map(
+            servers.map(
+                (server, index) => [server.id, index]
+            )
+        );
+
+        // РџСЂРѕРІРµСЂСЏРµРј СЃРѕСЃС‚РѕСЏРЅРёСЏ СЃРµСЂРІРµСЂРѕРІ.
+        const nodeStateMap = new Map(
+            nodeStates.map(
+                state => [state.serverId, state]
+            )
+        );
+
+        if (
+            nodeStateMap.size !== servers.length ||
+            nodeStates.some(
+                state => !configuredIds.has(state.serverId)
+            )
+        ) {
+            throw new Error(
+                "Server states do not match configured infrastructure"
+            );
+        }
+
+        for (const server of servers) {
+            if (!nodeStateMap.has(server.id)) {
+                throw new Error(
+                    `Missing server state: ${server.id}`
+                );
+            }
+        }
+
+        // РРЅРґРµРєСЃРёСЂСѓРµРј СѓСЃРїРµС€РЅРѕ СЃРѕР±СЂР°РЅРЅСѓСЋ РёРЅРІРµРЅС‚Р°СЂРёР·Р°С†РёСЋ.
+        // РќРµРґРѕСЃС‚СѓРїРЅС‹Рµ СЃРµСЂРІРµСЂС‹ РѕС‚СЃСѓС‚СЃС‚РІСѓСЋС‚ РІ inventory.servers,
+        // РЅРѕ РїСЂРµРґСЃС‚Р°РІР»РµРЅС‹ РІ inventory.unavailableServers.
+        const inventoryMap = new Map(
+            inventory.servers.map(
+                server => [server.serverId, server]
+            )
+        );
+
+        if (inventoryMap.size !== inventory.servers.length) {
+            throw new Error(
+                "Duplicate server inventory entries detected"
+            );
+        }
+
+        for (const serverInventory of inventory.servers) {
+
+            if (!configuredIds.has(serverInventory.serverId)) {
+                throw new Error(
+                    `Inventory contains unknown server: ${serverInventory.serverId}`
+                );
+            }
+
+            if (
+                serverInventory.fileCount !==
+                serverInventory.files.length
+            ) {
+                throw new Error(
+                    `Invalid file count in inventory: ${serverInventory.serverId}`
+                );
+            }
+
+            const calculatedBytes =
+                serverInventory.files.reduce(
+                    (sum, file) => sum + file.size,
+                    0
+                );
+
+            if (calculatedBytes !== serverInventory.totalBytes) {
+                throw new Error(
+                    `Invalid inventory size: ${serverInventory.serverId}`
+                );
+            }
+
+            const names = new Set<string>();
+
+            for (const file of serverInventory.files) {
+
+                if (
+                    !file.name ||
+                    !Number.isFinite(file.size) ||
+                    file.size < 0 ||
+                    !/^[a-f0-9]{64}$/i.test(file.sha256)
+                ) {
+                    throw new Error(
+                        `Invalid file metadata: ${serverInventory.serverId}/${file.name}`
+                    );
+                }
+
+                if (names.has(file.name)) {
+                    throw new Error(
+                        `Duplicate file name in inventory: ${serverInventory.serverId}/${file.name}`
+                    );
+                }
+
+                names.add(file.name);
+            }
+        }
+
+        const compromisedSet = new Set(
+            compromisedIds
+        );
+
+        // РљР°Р¶РґС‹Р№ СЃРєРѕРјРїСЂРѕРјРµС‚РёСЂРѕРІР°РЅРЅС‹Р№ СЃРµСЂРІРµСЂ РґРѕР»Р¶РµРЅ РѕСЃС‚Р°РІР°С‚СЊСЃСЏ
+        // РґРѕСЃС‚СѓРїРЅС‹Рј С…РѕС‚СЏ Р±С‹ РґР»СЏ С‡С‚РµРЅРёСЏ СЃРІРѕРёС… С„Р°Р№Р»РѕРІ.
+        for (const serverId of compromisedIds) {
+
+            const state = nodeStateMap.get(serverId);
+            const serverInventory = inventoryMap.get(serverId);
+
+            if (
+                !state ||
+                !state.storageAccessible ||
+                !serverInventory
+            ) {
+                throw new Error(
+                    `Compromised source is unavailable: ${serverId}`
+                );
+            }
+        }
+
+        // Р¤РѕСЂРјРёСЂСѓРµРј РїСѓР» Р±РµР·РѕРїР°СЃРЅС‹С… РїРѕР»СѓС‡Р°С‚РµР»РµР№.
+        const destinations: DestinationState[] = [];
+
+        for (const server of servers) {
+
+            const state = nodeStateMap.get(server.id)!;
+
+            if (
+                state.compromised ||
+                compromisedSet.has(server.id) ||
+                !state.online ||
+                !state.storageAccessible
+            ) {
+                continue;
+            }
+
+            const serverInventory = inventoryMap.get(server.id);
+
+            // Р”Р°Р¶Рµ РµСЃР»Рё РїСЂРµРґРІР°СЂРёС‚РµР»СЊРЅР°СЏ РїСЂРѕРІРµСЂРєР° РїСЂРѕС€Р»Р°,
+            // Р±РµР· РїРѕР»РЅРѕР№ РёРЅРІРµРЅС‚Р°СЂРёР·Р°С†РёРё РїРѕР»СѓС‡Р°С‚РµР»СЊ РЅРµ РїРѕРґС…РѕРґРёС‚.
+            if (!serverInventory) {
+                continue;
+            }
+
+            destinations.push({
+                server,
+                files: serverInventory.files.map(
+                    file => ({ ...file })
+                ),
+                projectedBytes: serverInventory.totalBytes
+            });
+        }
+
+        const unavailableServerIds = Array.from(
+            new Set(
+                inventory.unavailableServers.map(
+                    item => item.serverId
+                )
+            )
+        ).sort();
+
+        const archiveCandidates: ArchiveCandidate[] =
+            inventory.servers.flatMap(
+                serverInventory =>
+                    serverInventory.files.map(file => ({
+                        serverId: serverInventory.serverId,
+                        file: { ...file }
+                    }))
+            );
+
+        const totalFiles = inventory.totalFiles;
+        const totalBytes = inventory.totalBytes;
+
+        // РћСЃРѕР±С‹Р№ СЃР»СѓС‡Р°Р№: РІСЃСЏ СЃРµС‚СЊ РїРѕРґС‚РІРµСЂР¶РґС‘РЅРЅРѕ СЃРєРѕРјРїСЂРѕРјРµС‚РёСЂРѕРІР°РЅР°.
+        // РџРµСЂРµРґР°С‡Р° РЅР° Р±РµР·РѕРїР°СЃРЅС‹Р№ СѓР·РµР» РЅРµРІРѕР·РјРѕР¶РЅР°.
+        // Р’ РґР°Р»СЊРЅРµР№С€РµРј Р·РґРµСЃСЊ Р±СѓРґРµС‚ РїРѕРґРєР»СЋС‡РµРЅР° Р°СЂС…РёРІР°С†РёСЏ.
+        const allServersCompromised =
+            compromisedSet.size === servers.length;
+
+        if (allServersCompromised) {
+
+            return {
+                version: 3,
+
+                id: randomUUID(),
+                incidentId,
+                createdAt: new Date().toISOString(),
+
+                mode: "planning_only",
+                status: "prepared",
+
+                totalServers: inventory.totalServers,
+                totalFiles,
+                totalTransferItems: 0,
+                totalBytes,
+                totalTransferBytes: 0,
+
+                compromisedServerIds: compromisedIds,
+
+                eligibleServerIds: [],
+
+                unavailableServerIds,
+
+                archiveRequired: true,
+
+                stages: [],
+
+                archiveCandidates,
+
+                terminalServerId:
+                    servers[servers.length - 1].id,
+
+                notes: [
+                    "All configured servers are confirmed compromised.",
+                    "No safe destination exists.",
+                    "No file transfer is planned.",
+                    "Archive creation will be handled by the separate archive module."
+                ]
+            };
+        }
+
+        if (destinations.length === 0) {
+            throw new Error(
+                "No safe destination servers are available"
+            );
+        }
+
+        // РРЅРґРµРєСЃРёСЂСѓРµРј СЂР°Р±РѕС‡РµРµ СЃРѕСЃС‚РѕСЏРЅРёРµ С„Р°Р№Р»РѕРІ Р±РµР·РѕРїР°СЃРЅС‹С… СЃРµСЂРІРµСЂРѕРІ.
+        // Р’ РЅРµРіРѕ Р±СѓРґСѓС‚ РґРѕР±Р°РІР»СЏС‚СЊСЃСЏ РїСЂРѕРіРЅРѕР·РёСЂСѓРµРјС‹Рµ РєРѕРїРёРё.
+        const destinationById = new Map(
+            destinations.map(
+                destination => [
+                    destination.server.id,
+                    destination
+                ]
+            )
+        );
+
+        // Р“СЂСѓРїРїРёСЂСѓРµРј РїРµСЂРµРґР°С‡Рё РїРѕ РїР°СЂРµ РёСЃС‚РѕС‡РЅРёРє -> РїРѕР»СѓС‡Р°С‚РµР»СЊ.
+        const stageGroups = new Map<string, StageGroup>();
+
+        let totalTransferItems = 0;
+        let totalTransferBytes = 0;
+
+        // РћР±СЂР°Р±Р°С‚С‹РІР°РµРј СЃРєРѕРјРїСЂРѕРјРµС‚РёСЂРѕРІР°РЅРЅС‹Рµ РёСЃС‚РѕС‡РЅРёРєРё
+        // РІ РїРѕСЂСЏРґРєРµ РєРѕРЅС„РёРіСѓСЂР°С†РёРё, Р° РЅРµ РІ РїРѕСЂСЏРґРєРµ РёСЃС‚РѕСЂРёРё РёРЅС†РёРґРµРЅС‚РѕРІ.
+        const compromisedSources = servers.filter(
+            server => compromisedSet.has(server.id)
+        );
+
+        for (const source of compromisedSources) {
+
+            const sourceInventory =
+                inventoryMap.get(source.id)!;
+
+            const sourceFiles = [...sourceInventory.files].sort(
+                (a, b) => a.name.localeCompare(b.name)
+            );
+
+            for (const file of sourceFiles) {
+
+                // РџСЂРѕРІРµСЂСЏРµРј, РЅРµ СЃСѓС‰РµСЃС‚РІСѓРµС‚ Р»Рё СѓР¶Рµ РёРґРµРЅС‚РёС‡РЅР°СЏ РєРѕРїРёСЏ
+                // РЅР° Р»СЋР±РѕРј Р±РµР·РѕРїР°СЃРЅРѕРј СЃРµСЂРІРµСЂРµ.
+                const alreadyProtected = destinations.some(
+                    destination =>
+                        destination.files.some(
+                            existing =>
+                                existing.name === file.name &&
+                                existing.size === file.size &&
+                                existing.sha256 === file.sha256
+                        )
+                );
+
+                if (alreadyProtected) {
+                    continue;
+                }
+
+                // Р’С‹Р±РёСЂР°РµРј РїРѕР»СѓС‡Р°С‚РµР»СЏ РїРѕ РїСЂРѕРіРЅРѕР·РёСЂСѓРµРјРѕРјСѓ РѕР±СЉС‘РјСѓ РґР°РЅРЅС‹С…,
+                // Р·Р°С‚РµРј РїРѕ РєРѕР»РёС‡РµСЃС‚РІСѓ С„Р°Р№Р»РѕРІ, Р·Р°С‚РµРј РїРѕ РїРѕСЂСЏРґРєСѓ РєРѕРЅС„РёРіСѓСЂР°С†РёРё.
+                const orderedDestinations = [...destinations].sort(
+                    (a, b) => {
+
+                        const byteDifference =
+                            a.projectedBytes - b.projectedBytes;
+
+                        if (byteDifference !== 0) {
+                            return byteDifference;
+                        }
+
+                        const fileDifference =
+                            a.files.length - b.files.length;
+
+                        if (fileDifference !== 0) {
+                            return fileDifference;
+                        }
+
+                        return (
+                            serverOrder.get(a.server.id)! -
+                            serverOrder.get(b.server.id)!
+                        );
+                    }
+                );
+
+                const destination = orderedDestinations[0];
+
+                const allocated = this.allocateName(
+                    file.name,
+                    destination.files
+                );
+
+                const plannedFile: PlannedTransferFile = {
+                    fileName: file.name,
+
+                    expectedDestinationName:
+                        allocated.name,
+
+                    size: file.size,
+                    sha256: file.sha256,
+
+                    sourceServerId: source.id,
+                    destinationServerId:
+                        destination.server.id,
+
+                    operation: "copy",
+
+                    destinationNameConflict:
+                        allocated.conflict,
+
+                    conflictStrategy: "generate_unique_name"
+                };
+
+                const stageKey =
+                    `${source.id}\u0000${destination.server.id}`;
+
+                let group = stageGroups.get(stageKey);
+
+                if (!group) {
+
+                    group = {
+                        sourceServerId: source.id,
+                        destinationServerId:
+                            destination.server.id,
+                        files: []
+                    };
+
+                    stageGroups.set(stageKey, group);
+                }
+
+                group.files.push(plannedFile);
+
+                // РњРѕРґРµР»РёСЂСѓРµРј РїРѕСЏРІР»РµРЅРёРµ Р±СѓРґСѓС‰РµР№ РєРѕРїРёРё РЅР° РїРѕР»СѓС‡Р°С‚РµР»Рµ.
+                // РЎР»РµРґСѓСЋС‰РёРµ РёСЃС‚РѕС‡РЅРёРєРё СѓР¶Рµ СѓРІРёРґСЏС‚ СЌС‚Сѓ РєРѕРїРёСЋ
+                // Рё РЅРµ СЃРѕР·РґР°РґСѓС‚ РЅРµРЅСѓР¶РЅСѓСЋ РїРѕРІС‚РѕСЂРЅСѓСЋ РїРµСЂРµРґР°С‡Сѓ.
+                destination.files.push({
+                    ...file,
+                    name: allocated.name
+                });
+
+                destination.projectedBytes += file.size;
+
+                totalTransferItems++;
+                totalTransferBytes += file.size;
+            }
+        }
+
+        const stages: TransferStage[] = [];
+
+        let order = 1;
+
+        for (const group of stageGroups.values()) {
+
+            const files = [...group.files].sort(
+                (a, b) =>
+                    a.fileName.localeCompare(b.fileName)
+            );
+
+            const stageBytes = files.reduce(
+                (sum, file) => sum + file.size,
+                0
+            );
+
+            stages.push({
+                order,
+
+                sourceServerId: group.sourceServerId,
+                destinationServerId:
+                    group.destinationServerId,
+
+                fileCount: files.length,
+                totalBytes: stageBytes,
+
+                files
+            });
+
+            order++;
+        }
+
+        const eligibleServerIds = destinations
+            .map(destination => destination.server.id);
+
+        return {
+            version: 3,
+
+            id: randomUUID(),
+            incidentId,
+            createdAt: new Date().toISOString(),
+
+            mode: "planning_only",
+            status: "prepared",
+
+            totalServers: inventory.totalServers,
+            totalFiles,
+            totalTransferItems,
+            totalBytes,
+            totalTransferBytes,
+
+            compromisedServerIds: compromisedIds,
+
+            eligibleServerIds,
+
+            unavailableServerIds,
+
+            archiveRequired: false,
+
+            stages,
+
+            archiveCandidates,
+
+            // РЎС‚Р°СЂРѕРµ РїРѕР»Рµ РѕСЃС‚Р°РІР»РµРЅРѕ РёСЃРєР»СЋС‡РёС‚РµР»СЊРЅРѕ РґР»СЏ СЃРѕРІРјРµСЃС‚РёРјРѕСЃС‚Рё.
+            terminalServerId:
+                servers[servers.length - 1].id,
+
+            notes: [
+                "Transfer routes are selected dynamically.",
+                "Compromised servers may act as sources but never as destinations.",
+                "Only online servers with accessible storage are eligible destinations.",
+                "Servers with incomplete inventory are excluded from destination selection.",
+                "Existing identical files on safe servers are not copied again.",
+                "Destination conflicts are resolved by generating unique file names.",
+                "Files are distributed using projected destination storage size.",
+                "Source files are never deleted.",
+                "Unavailable servers are recorded separately.",
+                "Archive candidates include all files from successfully inventoried servers."
+            ]
+        };
+    }
+
+    private allocateName(
+        originalName: string,
+        existingFiles: InventoryFile[]
+    ): AllocatedName {
+
+        const existingNames = new Set(
+            existingFiles.map(file => file.name)
+        );
+
+        if (!existingNames.has(originalName)) {
+            return {
+                name: originalName,
+                conflict: false
+            };
+        }
+
+        const extension = path.extname(originalName);
+
+        const baseName = extension
+            ? originalName.slice(0, -extension.length)
+            : originalName;
+
+        for (let index = 1; index < 10000; index++) {
+
+            const candidate =
+                `${baseName} (${index})${extension}`;
+
+            if (!existingNames.has(candidate)) {
+                return {
+                    name: candidate,
+                    conflict: true
+                };
+            }
+        }
+
+        throw new Error(
+            `Unable to generate a unique name for ${originalName}`
+        );
+    }
+}
